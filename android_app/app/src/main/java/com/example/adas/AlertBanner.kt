@@ -55,6 +55,8 @@ fun AlertBanner(viewModel: AdasViewModel) {
     val bannerColor = when (alertState.level) {
         AdasViewModel.AlertLevel.DANGER  -> colors.danger.copy(alpha = pulseAlpha * 0.9f)
         AdasViewModel.AlertLevel.CAUTION -> colors.amber.copy(alpha = pulseAlpha * 0.85f)
+        // ADAS-Guard turned alerts off: steady neutral grey, not a hazard color.
+        AdasViewModel.AlertLevel.UNAVAILABLE -> Color(0xFFBDBDBD)
         else                             -> colors.danger
     }
 

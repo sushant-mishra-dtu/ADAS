@@ -22,6 +22,10 @@ import com.example.adas.fcw.CollisionEstimator
 import com.example.adas.fcw.ThreatLevel
 import com.example.adas.geo.GeoLocation
 import com.example.adas.geo.GnssLocationProvider
+import com.example.adas.guard.AdasGuard
+import com.example.adas.guard.DOER_ALIVE_MS
+import com.example.adas.guard.createAdasGuard
+import com.example.adas.guard.guardGate
 import com.example.adas.lane.LaneDepartureTracker
 import com.example.adas.lane.LaneLine
 import com.example.adas.lane.LaneState
@@ -79,6 +83,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     // FPS tracking
     private var frameTimestamps = ArrayDeque<Long>()
     fun onFrameProcessed() {
+        lastDoerOutputMs = SystemClock.elapsedRealtime()
         val now = System.currentTimeMillis()
         frameTimestamps.addLast(now)
         // Keep only frames from the last second
@@ -90,7 +95,8 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Alert State ───────────────────────────────────────────────────────────
 
-    enum class AlertLevel { NONE, CAUTION, DANGER }
+    /** UNAVAILABLE: ADAS-Guard rejected this phone's output, so alerts are off (see guardGate). */
+    enum class AlertLevel { NONE, CAUTION, DANGER, UNAVAILABLE }
     data class AlertState(
         val level: AlertLevel = AlertLevel.NONE,
         val message: String = ""
@@ -148,10 +154,33 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
 
         val speed = _speedKmh.value
         val speedSuffix = if (speed != null) "  ·  $speed km/h" else ""
-        _alertState.value = when (assessment.level) {
+        rawAlert = when (assessment.level) {
             ThreatLevel.DANGER -> AlertState(AlertLevel.DANGER, assessment.message + speedSuffix)
             ThreatLevel.CAUTION -> AlertState(AlertLevel.CAUTION, assessment.message + speedSuffix)
             ThreatLevel.NONE -> AlertState(AlertLevel.NONE, "")
+        }
+        _alertState.value = guardGate(rawAlert, guard.verdict.value)
+    }
+
+    // ── ADAS-Guard (RA6E2 trust monitor) ──────────────────────────────────────
+    // An independent board decides whether this phone's output can be trusted and
+    // drives its own LEDs and buzzer. Off by default; when on, its verdict gates the
+    // alert banner (guard/AdasGuard.kt). Heartbeats are sent only while detection
+    // frames keep finishing, so a hung pipeline makes the board alarm by itself.
+
+    /** The collision alert before the guard policy is applied. */
+    private var rawAlert = AlertState()
+
+    // elapsedRealtime of the last finished detection frame (main thread).
+    private var lastDoerOutputMs = Long.MIN_VALUE / 2
+
+    val guard: AdasGuard = createAdasGuard(app, viewModelScope) {
+        SystemClock.elapsedRealtime() - lastDoerOutputMs < DOER_ALIVE_MS
+    }
+
+    init {
+        viewModelScope.launch {
+            guard.verdict.collect { _alertState.value = guardGate(rawAlert, it) }
         }
     }
 
@@ -382,6 +411,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         telemetrySource?.stop()
         dmsSource?.stop()
+        guard.stop()
         // Don't lose a clip that was mid-post-roll when the screen went away.
         eventRecorder.flush(SystemClock.elapsedRealtime())
         stopGnss()

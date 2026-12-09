@@ -49,6 +49,7 @@ import java.util.concurrent.Executors
  *  4. [HudTopBar]         — FPS, object count, status
  *  5. [HudBottomBar]      — REC, UPLOAD, LOG, SETTINGS
  *  6. [SettingsSheet]     — modal bottom sheet
+ *  7. ADAS-Guard chip     — board trust verdict (only while the guard is on)
  */
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
@@ -202,6 +203,14 @@ fun AdasCameraScreen(
         ) {
             GpsReadout(location)
         }
+
+        // ── Layer 7: ADAS-Guard trust chip (only while the guard is on) ────────
+        viewModel.guard.HudChip(
+            Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(end = 16.dp, top = 60.dp)
+        )
     }
 
     // ── Modals ─────────────────────────────────────────────────────────────────
