@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adas.dms.DmsPhase
 import com.example.adas.dms.DriverAlertLevel
+import com.example.adas.guard.GuardMode
+import com.example.adas.guard.GuardVerdict
 import com.example.adas.obd.ObdConnectionState
 import com.example.adas.theme.AdasTheme
 import com.example.adas.theme.HudFontFamily
@@ -110,6 +112,15 @@ fun SettingsSheet(
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
             Spacer(modifier = Modifier.height(16.dp))
+
+            // ── Section: ADAS-Guard (only in builds with the guard modules) ───
+            if (viewModel.guard.available) {
+                AdasGuardSection(viewModel = viewModel)
+
+                Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
+                Spacer(modifier = Modifier.height(16.dp))
+            }
 
             // ── Section: Driver Monitoring (DDAWS / AIS-184) ──────────────────
             DriverMonitoringSection(viewModel = viewModel)
@@ -344,6 +355,157 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
             fontSize = 12.sp,
             letterSpacing = 1.sp,
             color = if (buttonEnabled) colors.cyan else colors.hudDim
+        )
+    }
+}
+
+/**
+ * ADAS-Guard: connect to the RA6E2 trust-monitor board over BLE (requests the
+ * Bluetooth runtime permissions on first use) or run the in-app simulated board,
+ * show its verdict, and open the full console (fault drawer, metrics, MQTT relay).
+ */
+@OptIn(ExperimentalPermissionsApi::class)
+@Composable
+private fun AdasGuardSection(viewModel: AdasViewModel) {
+    val colors = AdasTheme.colors
+    val guard = viewModel.guard
+    val mode by guard.mode.collectAsState()
+    val verdict by guard.verdict.collectAsState()
+    var showConsole by remember { mutableStateOf(false) }
+
+    val btPermissions = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        else
+            listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    val btPermissionState = rememberMultiplePermissionsState(btPermissions)
+    var pendingConnect by remember { mutableStateOf(false) }
+    LaunchedEffect(btPermissionState.allPermissionsGranted, pendingConnect) {
+        if (pendingConnect && btPermissionState.allPermissionsGranted) {
+            pendingConnect = false
+            guard.setMode(GuardMode.BOARD)
+        }
+    }
+
+    val reasons = verdict.reasons.takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")") ?: ""
+    val (verdictText, verdictColor) = when (verdict.kind) {
+        GuardVerdict.Kind.OFF       -> "Off" to colors.hudDim
+        GuardVerdict.Kind.STALE     -> "No status · treat as NOT TRUSTED" to colors.hudDim
+        GuardVerdict.Kind.TRUSTED   -> "Trusted · ${verdict.score}" to colors.green
+        GuardVerdict.Kind.DEGRADED  -> "Degraded · ${verdict.score}$reasons" to colors.amber
+        GuardVerdict.Kind.UNTRUSTED -> "NOT TRUSTED$reasons" to colors.danger
+    }
+
+    SettingsSectionHeader("ADAS-GUARD (RA6E2 TRUST MONITOR)")
+    Spacer(modifier = Modifier.height(12.dp))
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Board Verdict",
+            fontFamily = HudFontFamily,
+            fontSize = 12.sp,
+            color = colors.hudText,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = verdictText + if (verdict.simulated) " · SIM" else "",
+            fontFamily = HudFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            color = verdictColor
+        )
+    }
+    Text(
+        text = "When on, collision alerts follow the board: shown when trusted, labelled when degraded, " +
+            "and switched off when it reports NOT TRUSTED or goes silent. Heartbeats are sent only while " +
+            "the ADAS camera is producing detections, so the board alarms if detection stops.",
+        fontFamily = HudFontFamily,
+        fontSize = 10.sp,
+        color = colors.hudDim,
+        lineHeight = 14.sp
+    )
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Simulated Board",
+                fontFamily = HudFontFamily,
+                fontSize = 13.sp,
+                color = colors.textPrimary
+            )
+            Text(
+                text = "In-app twin of the board's policy (no hardware)",
+                fontFamily = HudFontFamily,
+                fontSize = 10.sp,
+                color = colors.hudDim
+            )
+        }
+        Switch(
+            checked = mode == GuardMode.SIMULATED,
+            onCheckedChange = { guard.setMode(if (it) GuardMode.SIMULATED else GuardMode.OFF) },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor   = colors.amber,
+                checkedTrackColor   = colors.amber.copy(alpha = 0.3f),
+                uncheckedThumbColor = colors.hudDim,
+                uncheckedTrackColor = colors.hudDim.copy(alpha = 0.2f)
+            )
+        )
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    GuardButton(
+        label = if (mode == GuardMode.BOARD) "DISCONNECT GUARD BOARD" else "CONNECT GUARD BOARD",
+        enabled = mode != GuardMode.SIMULATED
+    ) {
+        when {
+            mode == GuardMode.BOARD -> guard.setMode(GuardMode.OFF)
+            btPermissionState.allPermissionsGranted -> guard.setMode(GuardMode.BOARD)
+            else -> {
+                pendingConnect = true
+                btPermissionState.launchMultiplePermissionRequest()
+            }
+        }
+    }
+    Spacer(modifier = Modifier.height(8.dp))
+    GuardButton(label = "OPEN GUARD CONSOLE", enabled = mode != GuardMode.OFF) { showConsole = true }
+
+    if (showConsole) guard.Console(onClose = { showConsole = false })
+}
+
+@Composable
+private fun GuardButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    val colors = AdasTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (enabled) colors.cyan.copy(alpha = 0.15f)
+                else colors.hudDim.copy(alpha = 0.08f)
+            )
+            .then(if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontFamily = HudFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            letterSpacing = 1.sp,
+            color = if (enabled) colors.cyan else colors.hudDim
         )
     }
 }

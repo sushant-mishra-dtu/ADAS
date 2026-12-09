@@ -50,6 +50,11 @@ kotlin {
     jvmToolchain(17)
 }
 
+// ADAS-Guard: the real integration (src/guard) when settings.gradle.kts found the
+// ADAS-Guard checkout, otherwise a no-op (src/noguard) so the app builds on its own.
+val withAdasGuard = rootProject.findProject(":guard") != null
+android.sourceSets.getByName("main").kotlin.directories.add(if (withAdasGuard) "src/guard/java" else "src/noguard/java")
+
 dependencies {
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
@@ -107,4 +112,7 @@ dependencies {
 
   // Accompanist Permissions (for Compose)
   implementation(libs.accompanist.permissions)
+
+  // ADAS-Guard trust monitor (see withAdasGuard above)
+  if (withAdasGuard) implementation(project(":guard"))
 }
