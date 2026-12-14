@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 DEFAULT_BASE_URL = "https://api.typesafe.ai"
 SYSTEMONE_PATH = "/v1/systemone"
+DEFAULT_MODEL = "jev-latest"
 
 # Primitives banned by the commercial/ToS firewall.
 FORBIDDEN_PRIMITIVES = frozenset({"box", "boxes", "bbox", "bboxes", "detect", "localize"})
@@ -65,11 +66,22 @@ class FirewallViolationError(JevError):
 
 
 def build_data_uri(image_bytes: bytes, mime: str = "image/jpeg") -> str:
-    """Encode raw image bytes as a base64 data URI for `/v1/systemone`."""
+    """Encode raw image bytes as a base64 data URI."""
     if not image_bytes:
         raise ValueError("image_bytes must be non-empty")
     b64 = base64.b64encode(image_bytes).decode("ascii")
     return f"data:{mime};base64,{b64}"
+
+
+def build_image_asset(image_bytes: bytes, fmt: str = "jpeg") -> Dict[str, Any]:
+    """Encode raw image bytes as a `/v1/systemone` asset entry."""
+    if not image_bytes:
+        raise ValueError("image_bytes must be non-empty")
+    return {
+        "type": "image",
+        "format": fmt.lower(),
+        "data_base64": base64.b64encode(image_bytes).decode("ascii"),
+    }
 
 
 def _default_transport(
@@ -106,6 +118,7 @@ class JevClient:
         self,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
+        model: Optional[str] = None,
         timeout: float = 30.0,
         transport: Optional[TransportFn] = None,
     ):
@@ -118,6 +131,11 @@ class JevClient:
             else os.environ.get("TYPESAFE_BASE_URL", DEFAULT_BASE_URL)
         )
         self.base_url = raw_base.rstrip("/")
+        self.model = (
+            model
+            if model is not None
+            else os.environ.get("TYPESAFE_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+        )
         self.timeout = timeout
         self._transport = transport
 
@@ -125,36 +143,48 @@ class JevClient:
     def endpoint(self) -> str:
         return f"{self.base_url}{SYSTEMONE_PATH}"
 
-    def call_primitive(
+    def evaluate(
         self,
-        primitive: str,
-        prompt: str,
+        state: Any,
+        questions: Dict[str, Dict[str, Any]],
         *,
         images: Sequence[bytes] = (),
-        options: Optional[Sequence[str]] = None,
         extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Invoke a permitted Jev primitive (`score`, `choice`, or `noul`)."""
-        prim = primitive.strip().lower()
-        if prim in FORBIDDEN_PRIMITIVES:
-            raise FirewallViolationError(
-                f"Primitive '{primitive}' is blocked by the ADAS commercial firewall. "
-                "Use Jev strictly for curation/triage (score, choice, noul), never "
-                "for dense bounding-box ground-truth labels."
-            )
-        if prim not in ("score", "choice", "noul"):
-            raise ValueError(f"Unsupported Jev primitive: {primitive!r}")
+        """Evaluate typed System One questions (`score`, `choice`, `noul`) against `state`."""
+        if not questions:
+            raise ValueError("questions must be non-empty")
+        for q_name, q_spec in questions.items():
+            prim = str(q_spec.get("type", "")).strip().lower()
+            if prim in FORBIDDEN_PRIMITIVES:
+                raise FirewallViolationError(
+                    f"Primitive '{prim}' (question '{q_name}') is blocked by the ADAS "
+                    "commercial firewall. Use Jev strictly for curation/triage "
+                    "(score, choice, noul), never for dense bounding-box ground-truth labels."
+                )
+            if prim not in ("score", "choice", "noul"):
+                raise ValueError(f"Unsupported Jev primitive: {prim!r}")
         if not self.api_key and self._transport is None:
             raise JevError("TYPESAFE_API_KEY is required for live Jev requests")
 
-        payload: Dict[str, Any] = {
-            "primitive": prim,
-            "prompt": prompt,
-        }
-        if options is not None:
-            payload["options"] = list(options)
+        assets: Dict[str, Dict[str, Any]] = {}
+        payload_state = state
         if images:
-            payload["images"] = [build_data_uri(img) for img in images]
+            assets = {f"frame_{idx}": build_image_asset(img) for idx, img in enumerate(images)}
+            frame_ids = list(assets.keys())
+            if isinstance(state, dict):
+                payload_state = dict(state)
+                payload_state.setdefault("frames", frame_ids)
+            else:
+                payload_state = {"context": state, "frames": frame_ids}
+
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "state": payload_state,
+            "questions": questions,
+        }
+        if assets:
+            payload["assets"] = assets
         if extra:
             payload.update(extra)
 
@@ -170,15 +200,58 @@ class JevClient:
             return self._transport(self.endpoint, headers, payload)
         return _default_transport(self.endpoint, headers, payload, timeout=self.timeout)
 
-    def score(self, prompt: str, *, images: Sequence[bytes] = ()) -> float:
-        """Return a numeric score in [0.0, 1.0]."""
-        resp = self.call_primitive("score", prompt, images=images)
+    def call_primitive(
+        self,
+        primitive: str,
+        prompt: str,
+        *,
+        images: Sequence[bytes] = (),
+        options: Optional[Sequence[str]] = None,
+        criteria: Optional[Sequence[str]] = None,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Invoke a single permitted Jev primitive (`score`, `choice`, or `noul`)."""
+        prim = primitive.strip().lower()
+        q_spec: Dict[str, Any] = {
+            "type": prim,
+            "instructions": prompt,
+        }
+        if options is not None:
+            q_spec["criteria"] = {opt: opt for opt in options}
+        elif criteria is not None:
+            q_spec["criteria"] = (
+                {opt: opt for opt in criteria} if prim == "choice" else list(criteria)
+            )
+        elif prim == "score":
+            q_spec["criteria"] = ["0.0 (none / false positive)", "1.0 (clear real hazard)"]
+
+        resp = self.evaluate("", {"q": q_spec}, images=images, extra=extra)
+        answers = resp.get("answers")
+        if isinstance(answers, dict) and isinstance(answers.get("q"), dict):
+            return answers["q"]
+        return resp
+
+    def score(
+        self,
+        prompt: str,
+        *,
+        images: Sequence[bytes] = (),
+        criteria: Optional[Sequence[str]] = None,
+    ) -> float:
+        """Return a numeric score normalized to [0.0, 1.0]."""
+        levels = list(criteria) if criteria is not None else [
+            "False positive or no road-user hazard",
+            "Uncertain or ambiguous hazard",
+            "Clear forward-collision or road-user hazard",
+        ]
+        resp = self.call_primitive("score", prompt, images=images, criteria=levels)
         raw = _extract_value(resp, ("score", "result", "value"))
         try:
             val = float(raw)
         except (TypeError, ValueError) as e:
             raise JevError(f"Non-numeric score response: {resp!r}") from e
-        return max(0.0, min(1.0, val))
+        denom = max(1, len(levels) - 1)
+        return max(0.0, min(1.0, val / denom))
 
     def choice(
         self,
@@ -200,10 +273,15 @@ class JevClient:
                     return opt
         return default if default in options else options[-1]
 
-    def noul(self, prompt: str, *, images: Sequence[bytes] = ()) -> Any:
-        """Invoke the `noul` primitive and return its normalized value."""
+    def noul(self, prompt: str, *, images: Sequence[bytes] = ()) -> float:
+        """Invoke the `noul` primitive and return its calibrated probability in [0.0, 1.0]."""
         resp = self.call_primitive("noul", prompt, images=images)
-        return _extract_value(resp, ("result", "noul", "value"))
+        raw = _extract_value(resp, ("noul", "result", "value"))
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as e:
+            raise JevError(f"Non-numeric noul response: {resp!r}") from e
+        return max(0.0, min(1.0, val))
 
 
 def _extract_value(resp: Dict[str, Any], keys: Iterable[str]) -> Any:
@@ -268,12 +346,76 @@ def triage_clip(
         f"ego speed: {speed if speed is not None else 'unknown'} km/h."
     )
 
-    hazard_score = client.score(
-        f"Rate from 0.0 to 1.0 the probability that these dashcam frames show a real "
-        f"forward-collision or road-user hazard (not a false positive from dashboard, "
-        f"A-pillar, reflections, or irrelevant background). {context}",
+    score_criteria = [
+        "False positive from dashboard, A-pillar, reflections, or empty road",
+        "Uncertain or ambiguous road-user hazard",
+        "Clear forward-collision or road-user hazard",
+    ]
+    questions: Dict[str, Dict[str, Any]] = {
+        "hazard_score": {
+            "type": "score",
+            "instructions": (
+                "Rate the probability that these dashcam frames show a real "
+                "forward-collision or road-user hazard (not a false positive from "
+                f"dashboard, A-pillar, reflections, or irrelevant background). {context}"
+            ),
+            "criteria": score_criteria,
+        },
+        "weather": {
+            "type": "choice",
+            "instructions": "Classify the dominant weather visible in these road dashcam frames.",
+            "criteria": {opt: opt.replace("_", " ") for opt in WEATHER_OPTIONS},
+        },
+        "lighting": {
+            "type": "choice",
+            "instructions": "Classify the ambient lighting condition in these road dashcam frames.",
+            "criteria": {opt: opt.replace("_", " ") for opt in LIGHTING_OPTIONS},
+        },
+        "road_type": {
+            "type": "choice",
+            "instructions": "Classify the road type visible in these Indian dashcam frames.",
+            "criteria": {opt: opt.replace("_", " ") for opt in ROAD_TYPE_OPTIONS},
+        },
+        "hazard_severity": {
+            "type": "choice",
+            "instructions": f"Classify the overall driving hazard severity in these frames. {context}",
+            "criteria": {opt: opt.replace("_", " ") for opt in SEVERITY_OPTIONS},
+        },
+    }
+    for cls in sorted(WEAK_CLASSES):
+        questions[f"rare_{cls}"] = {
+            "type": "noul",
+            "instructions": f"Is a '{cls}' clearly visible in these road dashcam frames?",
+        }
+
+    resp = client.evaluate(
+        {
+            "reported_alert": reason or "anomaly",
+            "detections": det_labels,
+            "ego_speed_kmh": speed,
+        },
+        questions,
         images=keyframes,
     )
+    answers = resp.get("answers")
+    if not isinstance(answers, dict):
+        raise JevError(f"Jev response missing 'answers' object: {resp!r}")
+
+    def _pick_choice(key: str, options: Sequence[str], default: str = "unknown") -> str:
+        ans = answers.get(key) or {}
+        raw = _extract_value(ans, ("choice", "result", "value"))
+        if isinstance(raw, str):
+            norm = raw.strip().lower()
+            for opt in options:
+                if opt.lower() == norm:
+                    return opt
+        return default if default in options else options[-1]
+
+    raw_score = _extract_value(answers.get("hazard_score") or {}, ("score", "result", "value"))
+    try:
+        hazard_score = max(0.0, min(1.0, float(raw_score) / max(1, len(score_criteria) - 1)))
+    except (TypeError, ValueError) as e:
+        raise JevError(f"Non-numeric hazard_score in response: {answers.get('hazard_score')!r}") from e
 
     if hazard_score < low_threshold:
         alert_verdict = "false_positive"
@@ -285,34 +427,20 @@ def triage_clip(
         alert_verdict = "confirmed_hazard"
         review_status = "confirmed"
 
-    weather = client.choice(
-        "Classify the dominant weather visible in these road dashcam frames.",
-        WEATHER_OPTIONS,
-        images=keyframes,
-    )
-    lighting = client.choice(
-        "Classify the ambient lighting condition in these road dashcam frames.",
-        LIGHTING_OPTIONS,
-        images=keyframes,
-    )
-    road_type = client.choice(
-        "Classify the road type visible in these Indian dashcam frames.",
-        ROAD_TYPE_OPTIONS,
-        images=keyframes,
-    )
-    hazard_severity = client.choice(
-        f"Classify the overall driving hazard severity in these frames. {context}",
-        SEVERITY_OPTIONS,
-        images=keyframes,
-        default="low",
-    )
+    weather = _pick_choice("weather", WEATHER_OPTIONS)
+    lighting = _pick_choice("lighting", LIGHTING_OPTIONS)
+    road_type = _pick_choice("road_type", ROAD_TYPE_OPTIONS)
+    hazard_severity = _pick_choice("hazard_severity", SEVERITY_OPTIONS, default="low")
 
-    rare_raw = client.noul(
-        "List any of these weak/rare classes clearly visible in the frames "
-        "(traffic_light, animal, vehicle_fallback), or 'none' if absent.",
-        images=keyframes,
-    )
-    rare_classes = _parse_noul_tags(rare_raw, sorted(WEAK_CLASSES))
+    rare_classes: List[str] = []
+    for cls in sorted(WEAK_CLASSES):
+        ans = answers.get(f"rare_{cls}") or {}
+        prob = _extract_value(ans, ("noul", "result", "value"))
+        try:
+            if prob is not None and float(prob) >= 0.5:
+                rare_classes.append(cls)
+        except (TypeError, ValueError):
+            continue
     # Also include weak classes flagged by the on-device detector so low-score
     # edge candidates aren't lost.
     for lbl in det_labels:

@@ -16,7 +16,7 @@ from triage.jev_triage import (  # noqa: E402
     FirewallViolationError,
     JevClient,
     JevError,
-    build_data_uri,
+    build_image_asset,
     triage_clip,
 )
 
@@ -46,23 +46,39 @@ def _mock_client(
 
     def transport(url, headers, payload):
         calls.append({"url": url, "headers": dict(headers), "payload": dict(payload)})
-        prim = payload["primitive"]
-        prompt = payload["prompt"].lower()
-        if prim == "score":
-            return {"score": score_val}
-        if prim == "choice":
-            if "weather" in prompt:
-                return {"choice": weather}
-            if "lighting" in prompt:
-                return {"choice": lighting}
-            if "road type" in prompt:
-                return {"choice": road_type}
-            if "severity" in prompt:
-                return {"choice": severity}
-            return {"choice": "unknown"}
-        if prim == "noul":
-            return {"result": rare}
-        raise AssertionError(f"Unexpected primitive: {prim}")
+        questions = payload["questions"]
+        answers = {}
+        rare_set = set(rare) if isinstance(rare, (list, tuple, set)) else (
+            set() if rare in (None, "none") else {rare}
+        )
+        for q_name, q_spec in questions.items():
+            prim = q_spec["type"]
+            if prim == "score":
+                # Scale [0, 1] test input to the rubric range [0, len(criteria) - 1].
+                levels = max(1, len(q_spec.get("criteria") or []) - 1)
+                answers[q_name] = {"type": "score", "score": score_val * levels}
+            elif prim == "choice":
+                prompt = q_spec["instructions"].lower()
+                if q_name == "weather" or "weather" in prompt:
+                    picked = weather
+                elif q_name == "lighting" or "lighting" in prompt:
+                    picked = lighting
+                elif q_name == "road_type" or "road type" in prompt:
+                    picked = road_type
+                elif q_name == "hazard_severity" or "severity" in prompt:
+                    picked = severity
+                else:
+                    picked = "unknown"
+                answers[q_name] = {"type": "choice", "choice": picked}
+            elif prim == "noul":
+                if q_name.startswith("rare_"):
+                    cls = q_name[len("rare_"):]
+                    answers[q_name] = {"type": "noul", "noul": 0.9 if cls in rare_set else 0.05}
+                else:
+                    answers[q_name] = {"type": "noul", "noul": 0.9 if rare_set else 0.05}
+            else:
+                raise AssertionError(f"Unexpected primitive: {prim}")
+        return {"model": payload.get("model", "jev-latest"), "answers": answers}
 
     return JevClient(api_key="ts-test-key", base_url="https://jev.local", transport=transport)
 
@@ -79,14 +95,15 @@ class TestJevClientHeadersAndFirewall(unittest.TestCase):
         self.assertEqual(c["url"], "https://jev.local/v1/systemone")
         self.assertEqual(c["headers"]["Authorization"], "Bearer ts-test-key")
         self.assertEqual(c["headers"]["TypeSafe-Danger-Zone-Images"], "true")
-        self.assertEqual(c["payload"]["images"], [build_data_uri(FAKE_JPEG)])
+        self.assertEqual(c["payload"]["assets"], {"frame_0": build_image_asset(FAKE_JPEG)})
+        self.assertEqual(c["payload"]["state"]["frames"], ["frame_0"])
 
     def test_text_only_call_omits_danger_zone_image_header(self):
         calls = []
         client = _mock_client(recorded=calls)
         client.score("Rate hazard text only")
         self.assertNotIn("TypeSafe-Danger-Zone-Images", calls[0]["headers"])
-        self.assertNotIn("images", calls[0]["payload"])
+        self.assertNotIn("assets", calls[0]["payload"])
 
     def test_box_and_bbox_primitives_are_blocked_by_firewall(self):
         client = _mock_client()

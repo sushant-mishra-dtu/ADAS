@@ -5,17 +5,17 @@ the Android app in `android_app/` (Kotlin + Compose + TFLite); the phone is the 
 (no cloud dependency). New: `cloud/` holds the Phase-4 model-agnostic server scaffolds.
 Repo root (WSL): `/mnt/c/Users/MANISH KUMAR/Desktop/Engineering Projects and Learning/ADAS`.
 
-## Current state (2026-08-05)
+## Current state (2026-12-14)
 
-**Phase 3 — every item now has a working, on-device-verified slice:**
+**Phase 3 + Jev flywheel — verified on Galaxy A55 (`SM-A556E`), live PC server, and CI/unit suites:**
 
 | Item | Status |
 | --- | --- |
-| YOLOv8n/IDD 12-class model, INT8 3.2 MB, 12–15 FPS on Galaxy A55 | ✅ done — **outdoor road test passed** (user-run, reported 2026-08-05). No longer an open gap. |
-| OBD-II ELM327 **BLE** telemetry (`obd/` package) | 🟡 multi-PID: speed 010D + RPM 010C + coolant 0105 + throttle 0111 (generic `parseMode01`, round-robin poller, sim emits all four, Settings "Engine" row, fields ride in `AnomalyPacket`→JSONL lake). 22/22 parser tests + build green (2026-07-07); **on-device sim re-check pending** (A55 unreachable), real-adapter test pending (no hardware) |
-| GNSS geotagging (`geo/`) | ✅ verified live (HUD readout + tags packets; also HUD speed fallback via GPS speed-over-ground) |
-| Selective upload (`upload/`) | ✅ verified live: JSON `AnomalyPacket` → Wi-Fi-gated POST → HTTP 200 (metadata-only; no clip bytes yet — REC is still a stub) |
-| PII blur (`privacy/`) | 🟡 face-only, framework `FaceDetector`, redacts the **live overlay**; verified live (opaque PII box on a real face). Plate blur + MediaPipe + stored-frame scrubbing open |
+| YOLOv8n/IDD 12-class model + OTA dynamic loader (`InferenceEngine.kt`, `ModelLoader.kt`) | ✅ **Verified on Galaxy A55 (2026-12-14):** 2×2 CPU vs GPU benchmark complete (INT8 CPU XNNPACK **19.98 ms** vs GPU **53.58 ms**; FP32/FP16 CPU **62.17 ms** vs GPU **53.56 ms** → default stays **CPU XNNPACK + INT8**). Dynamic `filesDir/models/` (`active.tflite`, SHA-256 `active.json`, `labels.txt`, `thresholds.json`) + `NormalizedRoi` + two-threshold `detectWithLowConfidence()` all live-verified. |
+| OBD-II ELM327 **BLE** telemetry (`obd/` package) | 🟡 Multi-PID: speed `010D` + RPM `010C` + coolant `0105` + throttle `0111` (generic `parseMode01`, round-robin poller, sim emits all four, Settings "Engine" row, fields ride in `AnomalyPacket` → JSONL lake). Unit-tested; **real ELM327 BLE dongle hardware test pending**. |
+| GNSS geotagging (`geo/`) | ✅ Verified live (HUD readout + tags packets; also HUD speed fallback via GPS speed-over-ground). |
+| Event recorder + selective upload (`rec/`, `upload/`) | ✅ **Verified live phone → PC (`adb reverse :8137`, 2026-12-14):** `EventRecorder` captures redacted JPEG clips (`filesDir/events/`), `UploadClient.uploadClip()` POSTs redacted clips to `/ingest/clip` (Wi-Fi-gated, `X-API-Key`), and `UploadClient.syncModel()` fetches `/models/latest` (`v1.1.0-idd-int8`, SHA-256 verified). MP4 muxing behind `writeClip` remains an optional upgrade. |
+| PII blur (`privacy/`, `FrameAnalyzer.kt`) | 🟡 Face + `person`/`rider` bounding-box redaction burnt into stored JPEG clips on a dedicated drop-oldest `LatestFrameDispatcher` background worker (never stores unredacted frames on `FaceBlurrer` error). **Plate blur + MediaPipe face upgrade remain open.** |
 
 **The model:** 12 classes in order — person, rider, car, truck, bus, motorcycle, bicycle,
 autorickshaw, animal, traffic_sign, traffic_light, vehicle_fallback
@@ -25,12 +25,7 @@ autorickshaw, animal, traffic_sign, traffic_light, vehicle_fallback
 autorickshaw 0.49, rider 0.36; weak: traffic_light 0.05, animal 0.08, vehicle_fallback 0.03.
 Confidence threshold 0.30 (INT8 compresses scores).
 
-**Phase 4 (model-agnostic infra only — see firewall). All four scaffolds built + tested
-(see `cloud/README.md`). ✅ RE-VERIFIED 2026-08-05: `cloud/tests/` now holds **80 committed
-tests** (`python3 -m unittest discover -s cloud/tests -v`), all passing. They replace the
-old ad-hoc "10/10"/"8/8" scripts that were never committed. Found and fixed one real bug in
-the process: `?limit=<non-numeric>` raised inside `fetch()` and killed the handler thread,
-dropping the connection with no response — any authenticated caller could trigger it.**
+**Phase 4 (model-agnostic infra only — see firewall). ✅ VERIFIED 2026-12-14: `cloud/tests/` now holds **102/102 passing tests** (`python3 -m unittest discover -s cloud/tests -v`) plus **6/6** training/export tests (`training/test_train_export.py`), and the live phone → ingestion → TypeSafe AI Jev (`jev-1.14.0`) triage → scene-graph pipeline ran end-to-end on Galaxy A55 captures.**
 
 - `cloud/ingestion/server.py` — **multi-tenant** ingestion service (stdlib): API-key→tenant
   auth (`ADAS_API_KEYS="key:tenant,admin:*"`), tenant-isolated `/anomalies` + `/stats` +
@@ -52,20 +47,13 @@ impls behind ViewModel-owned StateFlows; all capability packages (`obd/`, `geo/`
 
 ## Git / commit state — READ THIS
 
-- `origin/main` = local `main` = `5c1be75`, **working tree clean** (verified 2026-08-05).
-  Everything the previous handover listed as uncommitted — the 3 Phase-3 features
-  (geo/upload/privacy), `cloud/ingestion/`, and all Phase-4 scaffolds — is committed and pushed.
-- **An auto-commit-AND-PUSH tool runs on this machine**: it committed+pushed `d6ada55` (OBD
-  feature) and `6a37ec5` (HANDOVER + `.claude/settings.local.json`) without being asked. Assume
-  anything in the working tree may get swept to GitHub. Branch first if you don't want that.
-- Git identity set repo-locally to BHUKKADDD (matches history). `gh` CLI not installed.
+- Active branch: **`feat/jev-flywheel-model-upgrades`** (branched from `main` at `9d5d71d`, with commits `639e5d9` and `1dadea5`, plus local handover/batch updates as of `2026-12-14`).
+- **An auto-commit-AND-PUSH tool has run on this machine historically** (committed+pushed `d6ada55` and `6a37ec5` without being asked). Assume anything in the working tree on `main` may get swept to GitHub — stay on feature branches when staging WIP.
+- Git identity set repo-locally to `BHUKKADDD` (matches history). `gh` CLI not installed.
 
 ## CRITICAL gotchas
 
-- **NCHW planar input:** TFLite input `[1,3,320,320]` — `preprocessBitmap` writes all R, all G,
-  all B (interleaved = scrambled = zero detections). Output `[1,16,2100]` is **already
-  normalized [0,1]** — never divide by INPUT_SIZE. FrameAnalyzer rotates frames upright;
-  letterbox in / un-letterbox out; preview FIT_CENTER; overlay maps via `frameAspect`.
+- **NCHW vs NHWC & normalized output:** Bundled `yolov8n.tflite` takes `[1,3,320,320]` NCHW planar (`preprocessBitmap` now dynamically reads input/output tensor shapes and handles NCHW or NHWC in a single pass; interleaved on an NCHW model scrambles channels to zero detections). Output `[1,16,2100]` is **already normalized [0,1]** — never divide by input size. `FrameAnalyzer` rotates frames upright; letterbox in / un-letterbox out (and un-crop `NormalizedRoi` when set); preview `FIT_CENTER`; overlay maps via `frameAspect`.
 - **Build only in WSL** (`JAVA_HOME=$HOME/jdk17`, `ANDROID_HOME=$HOME/Android/Sdk`,
   `cd android_app && ./gradlew assembleDebug`). Windows Gradle is broken (AF_UNIX).
 - **adb runs on Windows**, callable from WSL:
@@ -176,14 +164,17 @@ phone-feasible.
 
 ## Completed workstream (2026-12-14): Server-side Jev flywheel + phone-side upgrades
 
-Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydrogen, `t63` Codex), integrated, and verified (**198+ Android JVM tests + 102 cloud Python tests + 6 training/export Python tests + on-device `PipelineDeviceTest` on Galaxy A55**):
+Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydrogen, `t63` Codex) on branch `feat/jev-flywheel-model-upgrades`, integrated, and verified (**200/200 Android JVM tests + 102/102 cloud Python tests + 6/6 training/export Python tests + live `PipelineDeviceTest` & `adb reverse` end-to-end on Galaxy A55**):
 
 ### 1. Server-side loop (`cloud/`)
 - ✅ **Redacted keyframe/clip ingestion (`cloud/ingestion/server.py`):** `POST /ingest/clip` (refuses unredacted clips, sanitizes `clipId`/filenames, persists redacted JPEGs + SQLite `clips` table + `clips.jsonl`, optional `TRIAGE_HOOK`) and tenant-scoped `GET /clips`.
 - ✅ **TypeSafe AI Jev triage module (`cloud/triage/jev_triage.py`):** stdlib client for `POST /v1/systemone` (`TYPESAFE_API_KEY`, `TypeSafe-Danger-Zone-Images: true`) using `score`/`choice`/`noul` to verify FCW alerts (`0.3–0.7` → `human_review`), mine weak classes (`traffic_light`, `animal`, `vehicle_fallback`) and hard conditions (`night`, `rain`, `unmarked_road`), and enforce the ToS firewall in code (`FirewallViolationError` on `box`/`bbox`/`detect`).
-- ✅ **Scene-graph enrichment (`cloud/scene_graph/annotate.py`):** optional `triage` enrichment (`scene_attributes`, refined `risk`, firewall provenance) while keeping `sg-v0` backward-compatible.
+- ✅ **Live Jev + OTA + scene-graph verification (`2026-12-14`):**
+  - Live phone-to-PC `adb reverse` (`tcp:8137` → `tcp:8137`) **OTA sync** (`v1.1.0-idd-int8`, SHA-256 verified) and **redacted clip upload** verified end-to-end from Galaxy A55 (`PipelineDeviceTest`, `1.39 s` with live server-side Jev triage).
+  - Live **TypeSafe AI Jev (`jev-1.14.0`)** batch triage verified across **13 real Galaxy A55 road clips** (`39.7 s` for 12 newly uploaded clips; `score`/`choice`/`noul`): **7 `hard_negative_fp`** → `curated_for_teacher`, **6 `uncertain`** (`0.39–0.57`) → `human_review`, **3 mined weak-class `traffic_light`** (including `0.89` on `frame_0000.jpg` missed on-device), and **2 mined `hard_condition:unmarked_road`**.
+  - **Triage-enriched scene graph (`cloud/scene_graph/annotate.py`):** verified end-to-end across all 13 live-triaged clips (`scene_graphs_enriched.jsonl`, `scene_attributes`, refined `risk`, firewall provenance) while keeping `sg-v0` backward-compatible.
 - ✅ **Model manifest & file serving (`cloud/ingestion/server.py`):** `GET /models/latest` (version, format, `downloadUrl`, auto/explicit SHA-256, `labels`, `thresholds`) and path-traversal-guarded `GET /models/files/<relpath>`.
-- ✅ **Tests (`cloud/tests/`):** 102 passing tests (40 ingestion/clips/models, 11 mocked Jev triage, 28 scene-graph, 23 VLM) with zero network calls.
+- ✅ **Tests (`cloud/tests/` + `training/`):** **102/102** cloud Python tests (40 ingestion/clips/models, 11 mocked Jev triage, 28 scene-graph, 23 VLM) and **6/6** training/export Python tests passing.
 
 ### 2. Phone-side & training/export upgrades
 - ✅ **Inference, threading & dynamic model loading (`FrameAnalyzer.kt`, `InferenceEngine.kt`, `ModelLoader.kt`):**
@@ -198,28 +189,15 @@ Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydro
   - Dynamic FP32/FP16 `idd-yolov8n-fp32` (12.2 MB, SHA-256 verified): CPU XNNPACK (4 threads) **62.17 ms/frame** (~16.1 FPS) vs. Xclipse 530 GPU (FP16 `precisionLossAllowed=true`) **53.56 ms/frame** (~18.7 FPS).
   - Default kept at **CPU XNNPACK + bundled INT8** (~2.7× faster than GPU on A55), with GPU delegate toggle exposed in Settings and `files/models/thresholds.json` provisioned for weak classes (`traffic_light: 0.25`, `animal: 0.28`, `vehicle_fallback: 0.30`).
 
-## THE NEXT THING TO DO
+## THE NEXT THING TO DO (remaining open work as of 2026-12-14)
 
-**Take it on the road.** Everything above is unit-tested but none of it has run on the A55.
-In rough order of value:
+Bench, unit, device-benchmark, and live `adb reverse` OTA/triage/scene-graph integration are all verified. What remains:
 
-1. Install the fresh APK and drive it. Watch for FPS regression first: lane detection,
-   JPEG encoding and face redaction now share the analysis thread with inference. If FPS
-   drops below ~10, the lane-detection cadence (every 3rd frame) is the first dial to turn.
-2. Confirm clips actually land in `filesDir/events/<ts>/` with `event.json`, and **eyeball a
-   stored frame to verify the face redaction is really burnt in**, not just overlaid.
-3. Sanity-check FCW against reality: it should stay silent past parked cars and vehicles in
-   the next lane, and fire on genuine closing. Watch the TTC number in the alert.
-4. Flip the DDAWS Settings simulator to see the whole severity ladder on the HUD, then wire
-   the real MediaPipe source (item 2 above).
-5. Measure the GPU delegate against the XNNPACK baseline and set the default from data.
-
-Nothing was committed — the working tree holds all of it. Mind the auto-push tool.
-
-## Smaller open items
-
-- **Phase-3 depth gaps:** plate blur + MediaPipe swap + stored-frame redaction (needs REC
-  first), real ELM327 adapter test (no hardware).
-- **OBD on-device sim re-check:** extra PIDs done 2026-07-07 (RPM/coolant/throttle),
-  bench-verified only — flip the Settings sim toggle on the A55 to eyeball the "Engine" row.
-  Install the fresh APK first: it reverted `uploadEndpoint` to `:8000`.
+1. **On-road validation of the new async / ByteTrack / lane-corridor stack:** Drive the Galaxy A55 with the `feat/jev-flywheel-model-upgrades` build (rigid centered windshield mount, `CPU XNNPACK + INT8` default) to validate `FrameAnalyzer` `LatestFrameDispatcher` FPS headroom, `CollisionEstimator.updateScored()` low-confidence track recovery, lane-corridor `isInEgoPath` gating, and `thresholds.json` weak-class sensitivity on real Indian traffic.
+2. **Real MediaPipe DMS landmark source + plate blur + MP4 muxing:**
+   - Replace the simulated feed in `dms/FaceLandmarkSource.kt` with `tasks-vision` + `face_landmarker.task` (~3 MB) for live front-camera DDAWS.
+   - Add license-plate detection/blur alongside `FaceBlurrer` in `privacy/`.
+   - Upgrade `EventRecorder.writeClip` (`rec/`) from JPEG frame sequences to MP4 muxing.
+3. **LiteRT-LM Gemma 3n narration (`narrate/`):** Wire the LiteRT-LM Kotlin binding and on-demand ~1.5 GB `.litertlm` INT4 download behind the existing `EventNarrator` prompt/context pipeline.
+4. **Commercial v2 non-IDD dataset + RF-DETR parser:** Train a commercially clean v2 model on partner/non-IDD data (`training/train_v2.py --arch rfdetr`, preserving all 3 license firewall gates) and implement the DETR-style `[boxes, logits]` output parser in `InferenceEngine`.
+5. **Real ELM327 BLE dongle hardware test (`obd/`):** Verify live multi-PID polling (`010D`, `010C`, `0105`, `0111`) against a physical OBD-II adapter in a vehicle.

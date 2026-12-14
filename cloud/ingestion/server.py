@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -47,8 +48,30 @@ CLIPS_LAKE_PATH = None
 MODELS_DIR = None
 
 # Optional server-side triage hook: fn(packet, keyframe_bytes_list, reason) -> dict | None.
-# Left None by default so offline runs/tests never make network calls.
+# Left None at import time so offline runs/tests never make network calls; `main()`
+# auto-enables Jev triage when TYPESAFE_API_KEY is set (unless --no-triage is passed).
 TRIAGE_HOOK = None
+
+
+def build_jev_triage_hook(api_key=None, max_keyframes=3):
+    """Build a TRIAGE_HOOK backed by `cloud/triage/jev_triage.py` (TypeSafe Jev)."""
+    cloud_dir = os.path.dirname(HERE)
+    if cloud_dir not in sys.path:
+        sys.path.insert(0, cloud_dir)
+    from triage.jev_triage import JevClient, JevError, triage_clip
+
+    client = JevClient(api_key=api_key)
+
+    def _hook(packet, keyframes, reason):
+        if not keyframes:
+            return None
+        try:
+            return triage_clip(packet, keyframes[:max_keyframes], client, reason=reason)
+        except JevError as e:
+            print(f"[{_now_iso()}] WARNING: Jev triage failed: {e}", file=sys.stderr, flush=True)
+            return None
+
+    return _hook
 
 MAX_CLIP_BODY_BYTES = 12 * 1024 * 1024  # 12 MiB cap per clip upload
 MAX_KEYFRAMES_PER_CLIP = 16
@@ -649,18 +672,29 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    global TRIAGE_HOOK
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument(
+        "--no-triage",
+        action="store_true",
+        help="Disable automatic Jev triage even when TYPESAFE_API_KEY is set",
+    )
     args = ap.parse_args()
     load_keys()
     init_db()
+    if not args.no_triage and os.environ.get("TYPESAFE_API_KEY", "").strip():
+        TRIAGE_HOOK = build_jev_triage_hook()
+        triage_status = "Jev enabled"
+    else:
+        triage_status = "disabled"
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     tenants = ", ".join(sorted(set(API_KEYS.values())))
     print(
         f"ADAS ingestion service on http://{args.host}:{args.port}  "
         f"(POST /ingest /ingest/clip · GET /anomalies /clips /stats /models/latest · "
-        f"GET / dashboard · GET /health) tenants: {tenants}",
+        f"GET / dashboard · GET /health) tenants: {tenants} · triage: {triage_status}",
         flush=True,
     )
     srv.serve_forever()
