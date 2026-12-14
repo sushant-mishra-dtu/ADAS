@@ -1,8 +1,15 @@
 package com.example.adas
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
-import android.view.WindowManager
+import android.provider.Settings
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -37,11 +44,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Keep screen on while the ADAS system is active
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
             val isDarkTheme by viewModel.isDarkTheme.collectAsState()
+            SideEffect {
+                val insets = WindowCompat.getInsetsController(window, window.decorView)
+                insets.isAppearanceLightStatusBars = !isDarkTheme
+                insets.isAppearanceLightNavigationBars = !isDarkTheme
+            }
             ADASTheme(isDarkTheme = isDarkTheme) {
                 Box(
                     modifier = Modifier
@@ -58,13 +68,20 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
 fun AdasApp(viewModel: AdasViewModel) {
-    var currentScreen by remember { mutableStateOf(AdasScreen.HOME) }
+    val context = LocalContext.current
+    var currentScreen by rememberSaveable { mutableStateOf(AdasScreen.HOME) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
+    BackHandler(currentScreen == AdasScreen.EVENT_LOG || currentScreen == AdasScreen.PERMISSION_REQUEST) {
+        currentScreen = AdasScreen.HOME
+    }
     val cameraPermission = rememberPermissionState(android.Manifest.permission.CAMERA)
 
     // Automatically transition to CAMERA if permission is granted while on the PERMISSION_REQUEST screen
-    LaunchedEffect(cameraPermission.status.isGranted) {
+    LaunchedEffect(cameraPermission.status.isGranted, currentScreen) {
+        if (!cameraPermission.status.isGranted && currentScreen == AdasScreen.CAMERA) {
+            currentScreen = AdasScreen.PERMISSION_REQUEST
+        }
         if (cameraPermission.status.isGranted && currentScreen == AdasScreen.PERMISSION_REQUEST) {
             currentScreen = AdasScreen.CAMERA
         }
@@ -107,6 +124,11 @@ fun AdasApp(viewModel: AdasViewModel) {
             }
             AdasScreen.PERMISSION_REQUEST -> {
                 PermissionScreen(
+                    onBack = { currentScreen = AdasScreen.HOME },
+                    onAppSettings = {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)))
+                    },
                     onRequest = {
                         cameraPermission.launchPermissionRequest()
                     }

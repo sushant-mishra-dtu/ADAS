@@ -174,6 +174,30 @@ Per-item status follows; the rationale for each choice is preserved.
 **Deliberately NOT doing:** BSIS/MOIS (AIS-186/187) need side/front-mount cameras — not
 phone-feasible.
 
+## Completed workstream (2026-12-14): Server-side Jev flywheel + phone-side upgrades
+
+Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydrogen, `t63` Codex), integrated, and verified (**198+ Android JVM tests + 102 cloud Python tests + 6 training/export Python tests + on-device `PipelineDeviceTest` on Galaxy A55**):
+
+### 1. Server-side loop (`cloud/`)
+- ✅ **Redacted keyframe/clip ingestion (`cloud/ingestion/server.py`):** `POST /ingest/clip` (refuses unredacted clips, sanitizes `clipId`/filenames, persists redacted JPEGs + SQLite `clips` table + `clips.jsonl`, optional `TRIAGE_HOOK`) and tenant-scoped `GET /clips`.
+- ✅ **TypeSafe AI Jev triage module (`cloud/triage/jev_triage.py`):** stdlib client for `POST /v1/systemone` (`TYPESAFE_API_KEY`, `TypeSafe-Danger-Zone-Images: true`) using `score`/`choice`/`noul` to verify FCW alerts (`0.3–0.7` → `human_review`), mine weak classes (`traffic_light`, `animal`, `vehicle_fallback`) and hard conditions (`night`, `rain`, `unmarked_road`), and enforce the ToS firewall in code (`FirewallViolationError` on `box`/`bbox`/`detect`).
+- ✅ **Scene-graph enrichment (`cloud/scene_graph/annotate.py`):** optional `triage` enrichment (`scene_attributes`, refined `risk`, firewall provenance) while keeping `sg-v0` backward-compatible.
+- ✅ **Model manifest & file serving (`cloud/ingestion/server.py`):** `GET /models/latest` (version, format, `downloadUrl`, auto/explicit SHA-256, `labels`, `thresholds`) and path-traversal-guarded `GET /models/files/<relpath>`.
+- ✅ **Tests (`cloud/tests/`):** 102 passing tests (40 ingestion/clips/models, 11 mocked Jev triage, 28 scene-graph, 23 VLM) with zero network calls.
+
+### 2. Phone-side & training/export upgrades
+- ✅ **Inference, threading & dynamic model loading (`FrameAnalyzer.kt`, `InferenceEngine.kt`, `ModelLoader.kt`):**
+  - `FrameAnalyzer.kt`: decoupled `FaceBlurrer` + `EventRecorder.offerFrame()` onto a dedicated single-thread `LatestFrameDispatcher` (drop-oldest backpressure, safe bitmap ownership/recycling, `close()` wired in `AdasCameraScreen.kt`).
+  - `InferenceEngine.kt` + `ModelLoader.kt`: single-pass `FloatArray` + bulk `FloatBuffer.put()` preprocessing, dynamic NCHW/NHWC & rectangular/square tensor shapes, optional road-horizon `NormalizedRoi`, per-class `thresholds.json`, `detectWithLowConfidence()` (`DetectionBatch`), SHA-256-verified `filesDir/models/active.tflite` loading with bundled fallback, and GPU delegate opt-in + inference latency metrics.
+- ✅ **Tracking, redacted clip upload, OTA sync & export/train (`fcw/`, `upload/`, `export_model.py`, `training/train_v2.py`):**
+  - `fcw/CollisionEstimator.kt` + `CollisionSignals.kt`: ByteTrack-style two-threshold `updateScored()` (low-confidence `0.15–0.40` recovers active tracks only) + lane-aware `isInEgoPath(box, leftLane, rightLane)` wired into `AdasViewModel`.
+  - `upload/UploadClient.kt`: Wi-Fi-gated `uploadClip()` (`POST /ingest/clip`), `syncModel()` (`GET /models/latest` + SHA-256 verification + atomic staging/rollback), and `X-API-Key` support, wired into `EventLogScreen.kt` and `SettingsSheet.kt`.
+  - `export_model.py` + `training/train_v2.py`: `--fp16`, rectangular `--imgsz`, `--emit-manifest`, augmentation hooks (`--copy-paste`, `--mosaic`, `--mixup`, `--class-balance`), and Apache-2.0 `RF-DETR-Large` → `RF-DETR-Nano` teacher metadata with all three license firewall gates intact.
+- ✅ **Galaxy A55 (`SM-A556E`, Exynos 1480 / AMD Xclipse 530) 2×2 hardware benchmark (2026-12-14):**
+  - Bundled INT8 `yolov8n.tflite` (3.3 MB): CPU XNNPACK (4 threads) **19.98 ms/frame** (~50 FPS ceiling) vs. Xclipse 530 GPU **53.58 ms/frame** (~18.7 FPS).
+  - Dynamic FP32/FP16 `idd-yolov8n-fp32` (12.2 MB, SHA-256 verified): CPU XNNPACK (4 threads) **62.17 ms/frame** (~16.1 FPS) vs. Xclipse 530 GPU (FP16 `precisionLossAllowed=true`) **53.56 ms/frame** (~18.7 FPS).
+  - Default kept at **CPU XNNPACK + bundled INT8** (~2.7× faster than GPU on A55), with GPU delegate toggle exposed in Settings and `files/models/thresholds.json` provisioned for weak classes (`traffic_light: 0.25`, `animal: 0.28`, `vehicle_fallback: 0.30`).
+
 ## THE NEXT THING TO DO
 
 **Take it on the road.** Everything above is unit-tested but none of it has run on the A55.

@@ -7,9 +7,7 @@ import android.media.FaceDetector
 import kotlin.math.roundToInt
 
 /**
- * On-device PII face detection for redaction. Returns normalized [0,1] face
- * rectangles that the overlay covers with opaque boxes, so faces never reach the
- * screen (or, later, recording/upload) in the clear — all on-device.
+ * Best-effort face masking. Undetected faces can still be visible.
  *
  * Uses the dependency-free framework [android.media.FaceDetector] (no model asset,
  * fully offline) so the privacy pipeline builds and runs anywhere. It's a basic
@@ -17,10 +15,12 @@ import kotlin.math.roundToInt
  * angled faces and higher recall (drop-in behind this same class).
  */
 class FaceBlurrer(
-    private val maxFaces: Int = 4,
+    private val maxFaces: Int = 16,
     private val targetWidth: Int = 320
 ) {
     // FaceDetector wants a fixed-size result array.
+    private var detector: FaceDetector? = null
+    private var detectorHeight = 0
     private val faces = arrayOfNulls<FaceDetector.Face>(maxFaces)
 
     /** Detect faces in [source] (any config). Returns normalized [0,1] rects. */
@@ -36,8 +36,12 @@ class FaceBlurrer(
             if (scaled.config == Bitmap.Config.RGB_565) scaled
             else scaled.copy(Bitmap.Config.RGB_565, false)
 
-        val detector = FaceDetector(w, h, maxFaces)
-        val n = detector.findFaces(rgb565, faces)
+        if (detectorHeight != h) {
+            detector = FaceDetector(w, h, maxFaces)
+            detectorHeight = h
+        }
+        val n = checkNotNull(detector).findFaces(rgb565, faces)
+        check(n < maxFaces) { "Face detector capacity reached" }
 
         val result = ArrayList<RectF>(n)
         val mid = PointF()

@@ -1,55 +1,49 @@
 package com.example.adas
 
 import android.Manifest
+import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.adas.geo.GeoLocation
+import com.example.adas.dms.DmsSourceState
+import com.example.adas.dms.DriverAnalyzer
 import com.example.adas.theme.AdasTheme
-import com.example.adas.theme.HudFontFamily
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
+import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import java.util.concurrent.Executors
 
 /**
  * Full-screen camera preview with ADAS HUD layers stacked on top.
  *
- * Layer order (bottom → top):
- *  1. [PreviewView]       — full-screen live camera feed
- *  2. [DetectionOverlay]  — bounding boxes + scanline
- *  3. [AlertBanner]       — danger/caution notification strip (slides in)
- *  4. [HudTopBar]         — FPS, object count, status
- *  5. [HudBottomBar]      — REC, UPLOAD, LOG, SETTINGS
- *  6. [SettingsSheet]     — modal bottom sheet
- *  7. ADAS-Guard chip     — board trust verdict (only while the guard is on)
+ * The preview and overlay share a FIT_CENTER coordinate space. The alert banner
+ * is drawn last, below the status bar and telemetry rows.
  */
 @OptIn(ExperimentalPermissionsApi::class)
 @Composable
@@ -68,95 +62,132 @@ fun AdasCameraScreen(
             Manifest.permission.ACCESS_COARSE_LOCATION
         )
     )
+    val locationGranted = locationPermissions.permissions.any { it.status.isGranted }
     LaunchedEffect(Unit) {
-        if (!locationPermissions.allPermissionsGranted) {
-            locationPermissions.launchMultiplePermissionRequest()
-        }
-    }
-    LaunchedEffect(locationPermissions.allPermissionsGranted) {
-        if (locationPermissions.allPermissionsGranted) viewModel.startGnss()
-    }
-    DisposableEffect(Unit) {
-        onDispose { viewModel.stopGnss() }
-    }
-
-    val inferenceEngine = remember {
-        InferenceEngine(context, viewModel.confidenceThreshold.value)
+        if (!locationGranted) locationPermissions.launchMultiplePermissionRequest()
     }
     val detections by viewModel.detections.collectAsState()
-
+    val liveDms by viewModel.liveDms.collectAsState()
+    val useGpu by viewModel.useGpuDelegate.collectAsState()
+    val rec by viewModel.recorderState.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
     var showEventLog by remember { mutableStateOf(false) }
-    val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val analyzer = remember(inferenceEngine) {
-        FrameAnalyzer(
-            engine = inferenceEngine,
-            onResults = { results ->
-                viewModel.updateDetections(results)
-                viewModel.onFrameProcessed()
-            },
-            onFrameAspect = { aspect -> viewModel.updateFrameAspect(aspect) },
-            onFaces = { faces -> viewModel.updateFaceBoxes(faces) },
-            // Analysis thread: feeds the event recorder's pre-roll ring buffer.
-            onFrameForRecording = { bitmap, faces -> viewModel.onAnalyzerFrame(bitmap, faces) },
-            onLane = { left, right -> viewModel.updateLane(left, right) }
-        )
+    var attempt by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = !showSettings) {
+        if (showEventLog) showEventLog = false else onBack()
+    }
+    if (showEventLog) {
+        if (rec.pending > 0 || rec.isRecording) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Saving event…", color = AdasTheme.colors.textPrimary)
+            }
+        } else {
+            val uploadStatus by viewModel.uploadStatus.collectAsState()
+            EventLogScreen(
+                onBack = { showEventLog = false },
+                uploadStatus = uploadStatus,
+                onUploadClip = if (viewModel.localUploadEnabled) {
+                    { directory -> viewModel.triggerClipUpload(directory) }
+                } else null
+            )
+        }
+        return
     }
 
+    LifecycleStartEffect(locationGranted) {
+        if (locationGranted) viewModel.startGnss()
+        onStopOrDispose { viewModel.stopGnss() }
+    }
     val previewView = remember {
         PreviewView(context).apply {
-            // FIT_CENTER: show the whole frame (letterboxed) so the overlay's
-            // coordinate space matches what's on screen and boxes line up.
             scaleType = PreviewView.ScaleType.FIT_CENTER
+            keepScreenOn = true
         }
     }
-
-    DisposableEffect(cameraProviderFuture, analyzer, analysisExecutor) {
-        onDispose {
-            analyzer.close()
-            analysisExecutor.shutdown()
-            if (cameraProviderFuture.isDone) {
-                cameraProviderFuture.get().unbindAll()
-            }
-            // Release the native TFLite interpreter (created here via remember).
-            inferenceEngine.close()
-        }
-    }
-
-    // Bind CameraX use-cases once
-    LaunchedEffect(cameraProviderFuture, lifecycleOwner, previewView, analyzer, analysisExecutor) {
-        val cameraProvider = cameraProviderFuture.get()
-
-        val preview = Preview.Builder().build().also {
-            it.surfaceProvider = previewView.surfaceProvider
-        }
-
-        val imageAnalysis = ImageAnalysis.Builder()
-            .setResolutionSelector(
-                androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
-                    .setResolutionStrategy(
-                        androidx.camera.core.resolutionselector.ResolutionStrategy(
-                            android.util.Size(640, 480),
-                            androidx.camera.core.resolutionselector.ResolutionStrategy
-                                .FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                        )
-                    ).build()
-            )
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .build()
-            .also { it.setAnalyzer(analysisExecutor, analyzer) }
-
-        cameraProvider.unbindAll()
-        cameraProvider.bindToLifecycle(
-            lifecycleOwner,
-            CameraSelector.DEFAULT_BACK_CAMERA,
-            preview,
-            imageAnalysis
+    LifecycleStartEffect(attempt, liveDms, useGpu, previewView) {
+        val main = ContextCompat.getMainExecutor(context)
+        val session = viewModel.startCamera()
+        val roadWorker = Executors.newSingleThreadExecutor()
+        val driverWorker = Executors.newSingleThreadExecutor()
+        val accelerator = if (useGpu) InferenceEngine.Accelerator.GPU else InferenceEngine.Accelerator.CPU
+        val engine = InferenceEngine(context.applicationContext, viewModel.confidenceThreshold, accelerator)
+        val analyzer = FrameAnalyzer(engine, session, viewModel.eventRecorder, main, viewModel)
+        val driver = DriverAnalyzer(
+            onSample = { face, time -> main.execute { viewModel.onDriverFace(session, face, time) } },
+            onError = { main.execute { viewModel.driverUnavailable(session) } }
         )
+        val future = try {
+            ProcessCameraProvider.getInstance(context)
+        } catch (e: Exception) {
+            android.util.Log.e("ADAS", "Camera provider unavailable", e)
+            viewModel.cameraFailed(session)
+            null
+        }
+        var bound: ProcessCameraProvider? = null
+        var disposed = false
+        val road = analysisUseCase()
+        val front = analysisUseCase()
+        if (liveDms) viewModel.driverStarting(session)
+        future?.addListener({
+            if (disposed) return@addListener
+            try {
+                val provider = future.get()
+                bound = provider
+                val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+                road.setAnalyzer(roadWorker, analyzer)
+                val back = CameraSelector.DEFAULT_BACK_CAMERA
+                provider.unbindAll()
+                var concurrent = false
+                if (liveDms) {
+                    try {
+                        val pair = provider.availableConcurrentCameraInfos.first { group ->
+                            group.any { it.lensFacing == CameraSelector.LENS_FACING_BACK } &&
+                                group.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                        }
+                        front.setAnalyzer(driverWorker, driver)
+                        val configs = pair.map { info ->
+                            val group = UseCaseGroup.Builder()
+                            if (info.lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                group.addUseCase(preview).addUseCase(road)
+                            } else {
+                                group.addUseCase(front)
+                            }
+                            ConcurrentCamera.SingleCameraConfig(info.cameraSelector, group.build(), lifecycleOwner)
+                        }
+                        provider.bindToLifecycle(configs)
+                        concurrent = true
+                    } catch (e: Exception) {
+                        android.util.Log.w("ADAS", "Driver camera unavailable", e)
+                        provider.unbindAll()
+                        front.clearAnalyzer()
+                        viewModel.driverUnavailable(session)
+                    }
+                }
+                if (!concurrent) provider.bindToLifecycle(lifecycleOwner, back, preview, road)
+            } catch (e: Exception) {
+                android.util.Log.e("ADAS", "Camera startup failed", e)
+                viewModel.cameraFailed(session)
+                if (liveDms) viewModel.driverUnavailable(session)
+            }
+        }, main)
+        onStopOrDispose {
+            disposed = true
+            viewModel.stopCamera(session)
+            road.clearAnalyzer()
+            front.clearAnalyzer()
+            bound?.unbindAll()
+            // Release native objects only after the last worker callback returns.
+            roadWorker.execute {
+                analyzer.close()
+                engine.close()
+            }
+            driverWorker.execute { driver.close() }
+            roadWorker.shutdown()
+            driverWorker.shutdown()
+        }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().background(AdasTheme.colors.background)) {
 
         // ── Layer 1: Camera feed ───────────────────────────────────────────────
         AndroidView(
@@ -171,78 +202,74 @@ fun AdasCameraScreen(
             modifier   = Modifier.fillMaxSize()
         )
 
-        // ── Layer 3: Alert banner (slides from top) ────────────────────────────
-        Box(modifier = Modifier.align(Alignment.TopCenter)) {
-            AlertBanner(viewModel = viewModel)
-        }
-
-        // ── Layer 4: HUD Top Bar ───────────────────────────────────────────────
-        Box(modifier = Modifier.align(Alignment.TopCenter)) {
-            HudTopBar(
-                viewModel = viewModel,
-                onBack = onBack
-            )
-        }
-
-        // ── Layer 5: HUD Bottom Bar ────────────────────────────────────────────
-        Box(modifier = Modifier.align(Alignment.BottomCenter)) {
-            HudBottomBar(
-                viewModel       = viewModel,
-                onSettingsClick = { showSettings = true },
-                onLogClick      = { showEventLog = true }
-            )
-        }
-
-        // ── Layer 6: GPS readout (below the top HUD bar) ───────────────────────
-        val location by viewModel.location.collectAsState()
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(start = 16.dp, top = 60.dp)
-        ) {
-            GpsReadout(location)
-        }
-
-        // ── Layer 7: ADAS-Guard trust chip (only while the guard is on) ────────
-        viewModel.guard.HudChip(
-            Modifier
-                .align(Alignment.TopEnd)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(end = 16.dp, top = 60.dp)
-        )
+        DriveHud(viewModel, locationGranted, onBack, onRetry = { attempt++ },
+            onSettings = { showSettings = true }, onLog = { showEventLog = true })
     }
 
-    // ── Modals ─────────────────────────────────────────────────────────────────
-    if (showSettings) {
-        SettingsSheet(
-            viewModel    = viewModel,
-            onDismiss    = { showSettings = false }
-        )
-    }
-
-    if (showEventLog) {
-        EventLogScreen(
-            onBack = { showEventLog = false }
-        )
-    }
+    if (showSettings) SettingsSheet(viewModel, onDismiss = { showSettings = false })
 }
 
-/** Compact GPS fix readout (coords + accuracy) shown on the camera HUD. */
-@Composable
-private fun GpsReadout(location: GeoLocation?) {
-    val colors = AdasTheme.colors
-    val text = location?.let {
-        "📍 %.5f, %.5f  ·  ±%dm".format(it.latitude, it.longitude, it.accuracyM.toInt())
-    } ?: "📍 GPS — acquiring…"
-    Text(
-        text = text,
-        fontFamily = HudFontFamily,
-        fontSize = 9.sp,
-        color = if (location != null) colors.green else colors.hudDim,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.glass)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+private fun analysisUseCase() = ImageAnalysis.Builder()
+    .setResolutionSelector(
+        androidx.camera.core.resolutionselector.ResolutionSelector.Builder().setResolutionStrategy(
+            androidx.camera.core.resolutionselector.ResolutionStrategy(
+                android.util.Size(640, 480),
+                androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+            )
+        ).build()
     )
+    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+    .build()
+
+/** Keep controls within system insets and let the Guard chip determine its own height. */
+@Composable
+internal fun DriveHud(
+    viewModel: AdasViewModel, locationGranted: Boolean, onBack: () -> Unit,
+    onRetry: () -> Unit, onSettings: () -> Unit, onLog: () -> Unit
+) {
+    val c = AdasTheme.colors
+    val health by viewModel.health.collectAsState()
+    val location by viewModel.location.collectAsState()
+    val driverStatus by viewModel.dmsSourceState.collectAsState()
+    val liveDms by viewModel.liveDms.collectAsState()
+    val rec by viewModel.recorderState.collectAsState()
+    val gps = location?.let { "GPS ±${it.accuracyM.toInt()} m" }
+        ?: if (locationGranted) "GPS searching" else "GPS off"
+    val status = when {
+        rec.lastError != null -> rec.lastError
+        rec.pending > 0 -> "Saving clip…"
+        rec.isRecording -> "Recording"
+        liveDms && driverStatus == DmsSourceState.ERROR -> "Driver camera unavailable"
+        liveDms -> "Driver camera · ${driverStatus.name.lowercase()}"
+        else -> null
+    }
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.align(Alignment.TopCenter).widthIn(max = 620.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            HudTopBar(viewModel, onBack)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.background(c.glass, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Glyph(Symbol.Pin, if (location == null) c.hudDim else c.cyan, Modifier.size(14.dp))
+                    Text(gps, color = c.hudText, fontSize = 12.sp)
+                }
+                viewModel.guard.HudChip(Modifier)
+            }
+            when (health) {
+                DetectorHealth.UNAVAILABLE, DetectorHealth.STALLED ->
+                    Button(onClick = onRetry) { Text("Alerts off · ${health.label} · Retry") }
+                DetectorHealth.RUNNING -> AlertBanner(viewModel)
+                else -> Text("Starting detection…", color = c.hudText,
+                    modifier = Modifier.background(c.glass, RoundedCornerShape(14.dp)).padding(12.dp))
+            }
+        }
+        Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 460.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (status != null) Text(status, Modifier.background(c.glass, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp), color = c.amber, fontSize = 14.sp)
+            HudBottomBar(viewModel, onSettings, onLog)
+        }
+    }
 }

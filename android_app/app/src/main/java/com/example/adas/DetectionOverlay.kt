@@ -1,12 +1,6 @@
 package com.example.adas
 
 import android.graphics.RectF
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -28,7 +22,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adas.theme.AdasColors
-import com.example.adas.theme.AdasTheme
 
 /**
  * Transparent Compose [Canvas] overlay drawn on top of the camera feed.
@@ -40,42 +33,12 @@ fun DetectionOverlay(
     viewModel: AdasViewModel,
     modifier: Modifier = Modifier
 ) {
-    val colors = AdasTheme.colors
+    val colors = com.example.adas.theme.DarkAdasColors
     val textMeasurer = rememberTextMeasurer()
-    val showDistance by viewModel.showDistanceEstimates.collectAsState()
-    val showScanLine by viewModel.showScanLine.collectAsState()
     val frameAspect by viewModel.frameAspect.collectAsState()
     val faceBoxes by viewModel.faceBoxes.collectAsState()
 
-    val infiniteTransition = rememberInfiniteTransition(label = "scan")
-    val scanlineY by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "scanlineY"
-    )
-
     Canvas(modifier = modifier.fillMaxSize()) {
-        // ── Scanline sweep ─────────────────────────────────────────────────────
-        if (showScanLine) {
-            val sy = scanlineY * size.height
-            drawLine(
-                color = colors.cyan.copy(alpha = 0.08f),
-                start = Offset(0f, sy),
-                end   = Offset(size.width, sy),
-                strokeWidth = 1.5.dp.toPx()
-            )
-            // Soft glow below line
-            drawRect(
-                color = colors.cyan.copy(alpha = 0.025f),
-                topLeft = Offset(0f, sy),
-                size = Size(size.width, 24.dp.toPx())
-            )
-        }
-
         // ── Compute the FIT_CENTER content rect for the camera frame ───────────
         // Falls back to the full view if the frame aspect isn't known yet.
         val content: Rect = if (frameAspect <= 0f) {
@@ -97,12 +60,11 @@ fun DetectionOverlay(
 
         // ── Detections ─────────────────────────────────────────────────────────
         detections.forEach { detection ->
-            drawDetection(detection, content, textMeasurer, showDistance, colors)
+            drawDetection(detection, content, textMeasurer, colors)
         }
 
         // ── PII face redaction (on-device) ─────────────────────────────────────
-        // Drawn last so the opaque cover sits on top of everything — a detected
-        // face never reaches the screen in the clear.
+        // Best-effort masks from the latest analyzed frame.
         faceBoxes.forEach { box ->
             drawFaceRedaction(box, content, textMeasurer)
         }
@@ -124,7 +86,7 @@ private fun DrawScope.drawFaceRedaction(
     if (w <= 0f || h <= 0f) return
 
     // Opaque base so nothing shows through.
-    drawRect(color = Color.Black.copy(alpha = 0.92f), topLeft = Offset(left, top), size = Size(w, h))
+    drawRect(color = Color.Black, topLeft = Offset(left, top), size = Size(w, h))
 
     // Mosaic/pixelation hint.
     val cell = (minOf(w, h) / 6f).coerceAtLeast(6f)
@@ -154,7 +116,7 @@ private fun DrawScope.drawFaceRedaction(
         color = Color.White,
         fontSize = 8.sp,
         fontWeight = FontWeight.Bold,
-        fontFamily = FontFamily.Monospace
+        fontFamily = FontFamily.SansSerif
     )
     drawText(
         textMeasurer = textMeasurer,
@@ -168,7 +130,6 @@ private fun DrawScope.drawDetection(
     detection: Detection,
     content: Rect,
     textMeasurer: TextMeasurer,
-    showDistance: Boolean,
     colors: AdasColors
 ) {
     val box   = detection.boundingBox
@@ -201,10 +162,10 @@ private fun DrawScope.drawDetection(
 
     // ── Bounding box stroke ────────────────────────────────────────────────────
     drawRect(
-        color = color.copy(alpha = 0.85f),
+        color = color.copy(alpha = 0.7f),
         topLeft = Offset(left, top),
         size = Size(w, h),
-        style = Stroke(width = 2.dp.toPx())
+        style = Stroke(width = 1.5.dp.toPx())
     )
 
     // ── Corner accent marks (L-shaped brackets) ───────────────────────────────
@@ -224,45 +185,27 @@ private fun DrawScope.drawDetection(
     drawLine(color, Offset(right - cornerLen, bottom), Offset(right, bottom), cornerStroke)
     drawLine(color, Offset(right, bottom), Offset(right, bottom - cornerLen), cornerStroke)
 
-    // ── Distance estimate (mock: inversely proportional to box height) ────────
-    val distanceText = if (showDistance) {
-        val boxFraction = (bottom - top) / content.height
-        val estimatedMeters = ((1f / boxFraction) * 5f).coerceIn(2f, 60f)
-        "~${estimatedMeters.toInt()}m"
-    } else null
-
     // ── Label badge ────────────────────────────────────────────────────────────
     val confText  = "%.0f%%".format(detection.confidence * 100f)
     val labelLine = "${detection.label.uppercase()}  $confText"
-    val distLine  = distanceText ?: ""
 
     val labelStyle = TextStyle(
         color      = colors.background,
-        fontSize   = 10.sp,
+        fontSize   = 12.sp,
         fontWeight = FontWeight.Bold,
-        fontFamily = FontFamily.Monospace
+        fontFamily = FontFamily.SansSerif
     )
-    val distStyle = TextStyle(
-        color      = colors.background.copy(alpha = 0.8f),
-        fontSize   = 9.sp,
-        fontWeight = FontWeight.Normal,
-        fontFamily = FontFamily.Monospace
-    )
-
     val measuredLabel = textMeasurer.measure(labelLine, labelStyle)
-    val measuredDist  = if (distLine.isNotEmpty()) textMeasurer.measure(distLine, distStyle) else null
-
-    val pad    = 4.dp.toPx()
-    val badgeW = maxOf(measuredLabel.size.width.toFloat(), measuredDist?.size?.width?.toFloat() ?: 0f) + pad * 2
-    val badgeH = measuredLabel.size.height.toFloat() +
-            (measuredDist?.size?.height?.toFloat() ?: 0f) +
-            pad * (if (measuredDist != null) 3f else 2f)
+    val pad = 4.dp.toPx()
+    val badgeW = measuredLabel.size.width + pad * 2
+    val badgeH = measuredLabel.size.height + pad * 2
+    val badgeLeft = left.coerceIn(0f, (size.width - badgeW).coerceAtLeast(0f))
     val badgeTop = (top - badgeH).coerceAtLeast(0f)
 
     // Badge background
     drawRect(
         color   = color,
-        topLeft = Offset(left, badgeTop),
+        topLeft = Offset(badgeLeft, badgeTop),
         size    = Size(badgeW, badgeH)
     )
 
@@ -271,16 +214,6 @@ private fun DrawScope.drawDetection(
         textMeasurer = textMeasurer,
         text  = labelLine,
         style = labelStyle,
-        topLeft = Offset(left + pad, badgeTop + pad)
+        topLeft = Offset(badgeLeft + pad, badgeTop + pad)
     )
-
-    // Distance text (below class label)
-    if (measuredDist != null) {
-        drawText(
-            textMeasurer = textMeasurer,
-            text  = distLine,
-            style = distStyle,
-            topLeft = Offset(left + pad, badgeTop + pad + measuredLabel.size.height + 2.dp.toPx())
-        )
-    }
 }

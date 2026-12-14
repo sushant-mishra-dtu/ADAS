@@ -203,5 +203,49 @@ class TestLakeProcessing(unittest.TestCase):
         self.assertEqual(risks, ["danger", "caution", "none", "none"])
 
 
+class TestTriageEnrichment(unittest.TestCase):
+
+    def test_triage_adds_scene_attributes_and_preserves_schema(self):
+        triage = {
+            "hazard_score": 0.88,
+            "alert_verdict": "confirmed_hazard",
+            "review_status": "confirmed",
+            "scene_attributes": {
+                "weather": "rain",
+                "lighting": "night",
+                "road_type": "unmarked_road",
+                "hazard_severity": "high",
+            },
+            "rare_classes": ["animal"],
+            "mine_for_teacher": True,
+            "mining_reasons": ["rare_class:animal", "hard_condition:rain"],
+            "firewall": {"curator_only": True, "box_labels_disallowed": True},
+        }
+        g = annotate.to_scene_graph(_packet(labels=["car"], speed=40), 7, triage=triage)
+        self.assertEqual(g["provenance"]["schema"], "sg-v0")
+        self.assertTrue(g["provenance"]["triage_enriched"])
+        self.assertTrue(g["provenance"]["triage_firewall"]["curator_only"])
+        self.assertEqual(g["risk"], "danger")
+        self.assertEqual(g["scene_attributes"]["weather"], "rain")
+        self.assertEqual(g["scene_attributes"]["road_type"], "unmarked_road")
+        self.assertTrue(g["scene_attributes"]["mine_for_teacher"])
+
+    def test_false_positive_with_none_severity_downgrades_risk(self):
+        triage = {
+            "alert_verdict": "false_positive",
+            "scene_attributes": {"hazard_severity": "none"},
+        }
+        g = annotate.to_scene_graph(_packet(labels=["person"], speed=35), 1, triage=triage)
+        self.assertEqual(g["risk"], "none")
+
+    def test_stationary_ego_stays_none_even_with_high_triage_severity(self):
+        triage = {
+            "alert_verdict": "confirmed_hazard",
+            "scene_attributes": {"hazard_severity": "high"},
+        }
+        g = annotate.to_scene_graph(_packet(labels=["person"], speed=0), 2, triage=triage)
+        self.assertEqual(g["risk"], "none")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

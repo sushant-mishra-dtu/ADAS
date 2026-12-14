@@ -15,10 +15,8 @@ import kotlinx.coroutines.launch
  * Where DDAWS gets its face landmarks from — the same real-vs-simulated split
  * that [com.example.adas.obd.TelemetrySource] uses for vehicle telemetry.
  *
- * Keeping the analyzer behind this interface means the drowsiness logic has no
- * dependency on MediaPipe, on the camera, or on Android at all, so it is fully
- * unit-tested on the JVM. Only [MediaPipeFaceLandmarkSource] (see the wiring note
- * at the bottom of this file) links the real detector.
+ * The bench source emits synthetic samples. DriverAnalyzer supplies live samples
+ * on supported phones through the same FaceLandmarks data type.
  */
 
 /** Lifecycle of a [FaceLandmarkSource]. */
@@ -147,21 +145,3 @@ class SimulatedFaceLandmarkSource(
         const val SCRIPT_MS = 46_000L
     }
 }
-
-/*
- * Wiring the real source (next step, needs one dependency + one asset):
- *
- *   1. libs.versions.toml:  mediapipe-tasks-vision = "com.google.mediapipe:tasks-vision:0.10.+"
- *   2. app/build.gradle.kts: implementation(libs.mediapipe.tasks.vision)
- *      plus `androidResources { noCompress += "task" }` alongside the tflite entry.
- *   3. Download `face_landmarker.task` (~3 MB) into app/src/main/assets/.
- *   4. Implement MediaPipeFaceLandmarkSource : FaceLandmarkSource — bind a
- *      CameraX front-camera ImageAnalysis use case, run FaceLandmarker in
- *      LIVE_STREAM mode, and map result.faceLandmarks()[0] to List<Landmark>
- *      (MediaPipe already emits normalized x/y, so it is a direct copy).
- *
- * Nothing above this comment needs to change when that lands: the analyzer, the
- * signals, and the tests all sit behind this interface. Note the front camera is
- * a second concurrent CameraX use case — check `CameraInfo` for concurrent
- * front+back support on the target device before assuming both can stream.
- */

@@ -5,6 +5,11 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,13 +19,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,8 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adas.dms.DmsPhase
@@ -46,11 +59,6 @@ import com.example.adas.theme.HudFontFamily
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 
-/**
- * Modal bottom sheet for professional ADAS settings.
- * All detection and logic parameters are locked and read-only for safety.
- * Driver can only customize UI theme (Dark/Light).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(
@@ -58,114 +66,160 @@ fun SettingsSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isDarkTheme by viewModel.isDarkTheme.collectAsState()
-
+    val colors = AdasTheme.colors
     ModalBottomSheet(
-        onDismissRequest  = onDismiss,
-        sheetState        = sheetState,
-        containerColor    = AdasTheme.colors.surface,
-        dragHandle        = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 10.dp)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(AdasTheme.colors.hudDim.copy(alpha = 0.5f))
-            )
-        }
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.background,
+        contentColor = colors.textPrimary,
+        dragHandle = null
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-        ) {
-            // ── Header ─────────────────────────────────────────────────────────
-            Text(
-                text = "⚙  ADAS SYSTEM CONFIG",
-                fontFamily = HudFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                letterSpacing = 2.sp,
-                color = AdasTheme.colors.cyan
-            )
+        SettingsContent(viewModel, onDismiss)
+    }
+}
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // ── Section: User Customization ────────────────────────────────────
-            SettingsSectionHeader("DRIVER PREFERENCES")
-            Spacer(modifier = Modifier.height(12.dp))
-
-            SettingsThemeRow(
-                isDarkTheme = isDarkTheme,
-                onToggle = { viewModel.toggleTheme() }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // ── Section: Vehicle Telemetry (OBD-II) ───────────────────────────
-            ObdTelemetrySection(viewModel = viewModel)
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // ── Section: ADAS-Guard (only in builds with the guard modules) ───
-            if (viewModel.guard.available) {
-                AdasGuardSection(viewModel = viewModel)
-
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-
-            // ── Section: Driver Monitoring (DDAWS / AIS-184) ──────────────────
-            DriverMonitoringSection(viewModel = viewModel)
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // ── Section: Locked ADAS Presets ──────────────────────────────────
-            SettingsSectionHeader("SAFETY PRESETS (LOCKED BY ADMIN)")
-            Spacer(modifier = Modifier.height(12.dp))
-
-            SettingsInfoRow("Confidence Filter", "45% (Locked)")
-            SettingsInfoRow("Distance Estimation", "ON (Locked)")
-            SettingsInfoRow("Scanline Sweep Overlay", "ON (Locked)")
-            SettingsInfoRow("HUD Overlay Opacity", "85% (Locked)")
-            SettingsInfoRow("Forward Collision Alert", "ACTIVE")
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = AdasTheme.colors.hudDim.copy(alpha = 0.2f))
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // ── Section: Technical Info ───────────────────────────────────────
-            SettingsSectionHeader("MODEL & HARDWARE INFO")
-            Spacer(modifier = Modifier.height(12.dp))
-
-            SettingsInfoRow("Active Neural Model",   "YOLOv8n · IDD (INT8)")
-            SettingsInfoRow("Input Frame Resolution", "320 × 320 px")
-            // NNAPI was deprecated in Android 15; the real path is XNNPACK CPU,
-            // with the GPU delegate available but opt-in until measured.
-            SettingsInfoRow("Inference Acceleration", "XNNPACK CPU · 4 threads")
-            SettingsInfoRow("Classes Configured",     "12 IDD (autorickshaw, rider, animal, …)")
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = "Notice: Safety-critical ADAS settings are locked by administrator policies to ensure strict compliance with collision avoidance and hazard detection parameters.",
-                fontFamily = HudFontFamily,
-                fontSize = 10.sp,
-                color = AdasTheme.colors.hudDim.copy(alpha = 0.7f),
-                lineHeight = 14.sp
-            )
-
-            Spacer(modifier = Modifier.height(32.dp))
+@Composable
+internal fun SettingsContent(viewModel: AdasViewModel, onDismiss: () -> Unit) {
+    val colors = AdasTheme.colors
+    val location by viewModel.location.collectAsState()
+    val health by viewModel.health.collectAsState()
+    val isDarkTheme by viewModel.isDarkTheme.collectAsState()
+    val useGpu by viewModel.useGpuDelegate.collectAsState()
+    val inferenceInfo by viewModel.inferenceInfo.collectAsState()
+    Column(Modifier.fillMaxWidth().background(colors.background)) {
+        Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Settings", Modifier.weight(1f), color = colors.textPrimary, style = MaterialTheme.typography.headlineMedium)
+            RoundAction(Symbol.Close, "Close settings", onDismiss)
         }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (viewModel.guard.available) {
+                SettingsGroup { AdasGuardSection(viewModel) }
+            }
+            SettingsGroup { SettingsThemeRow(isDarkTheme) { viewModel.toggleTheme() } }
+            SettingsGroup { ObdTelemetrySection(viewModel) }
+            SettingsGroup { DriverMonitoringSection(viewModel) }
+            SettingsGroup {
+                SettingsSectionHeader("Detection")
+                Spacer(Modifier.height(8.dp))
+                SettingsInfoRow("Collision alerts", health.label)
+                location?.let { SettingsInfoRow("GPS", "%.5f, %.5f".format(it.latitude, it.longitude)) }
+                SettingsInfoRow("Confidence filter", "${(viewModel.confidenceThreshold * 100).toInt()}%")
+                SettingsInfoRow("Distance estimates", "Off · uncalibrated")
+                val precision = if (inferenceInfo.isQuantized) "INT8" else "FP16/FP32"
+                SettingsInfoRow("Model", "${inferenceInfo.modelVersion} · $precision")
+                SettingsInfoRow("Input resolution", "${inferenceInfo.inputWidth} × ${inferenceInfo.inputHeight} px")
+                val procLabel = if (inferenceInfo.accelerator == InferenceEngine.Accelerator.GPU)
+                    "GPU delegate" else "CPU · 4 threads"
+                SettingsInfoRow("Processor", procLabel)
+                if (inferenceInfo.avgInferenceMs > 0f) {
+                    SettingsInfoRow("Inference", "${"%.1f".format(inferenceInfo.avgInferenceMs)} ms/frame")
+                }
+                SettingsInfoRow("Object classes", "12")
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("GPU delegate", fontFamily = HudFontFamily, fontSize = 15.sp, color = colors.textPrimary)
+                        Text(
+                            "Accelerate FP16/INT8 on GPU (falls back to CPU if unsupported).",
+                            fontFamily = HudFontFamily,
+                            fontSize = 12.sp,
+                            color = colors.hudDim
+                        )
+                    }
+                    Switch(
+                        checked = useGpu,
+                        onCheckedChange = viewModel::setUseGpuDelegate,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.cyan,
+                            checkedTrackColor = colors.cyan.copy(alpha = 0.3f),
+                            uncheckedThumbColor = colors.hudDim,
+                            uncheckedTrackColor = colors.hudDim.copy(alpha = 0.2f)
+                        )
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Alerts may miss hazards. Check clips for visible faces before sharing.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.hudDim)
+            }
+            if (viewModel.localUploadEnabled) {
+                SettingsGroup { LocalCloudSection(viewModel) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(AdasTheme.colors.surface, RoundedCornerShape(20.dp))
+        .padding(18.dp), content = content)
+}
+
+@Composable
+private fun LocalCloudSection(viewModel: AdasViewModel) {
+    val colors = AdasTheme.colors
+    val savedUrl by viewModel.cloudBaseUrl.collectAsState()
+    val savedKey by viewModel.cloudApiKey.collectAsState()
+    val syncStatus by viewModel.modelSyncStatus.collectAsState()
+    var serverUrl by remember(savedUrl) { mutableStateOf(savedUrl) }
+    var apiKey by remember(savedKey) { mutableStateOf(savedKey) }
+    val normalizedUrl = AdasViewModel.normalizeCloudBaseUrl(serverUrl)
+    val unsaved = normalizedUrl != savedUrl || apiKey.trim() != savedKey
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsSectionHeader("Cloud flywheel · Local")
+        OutlinedTextField(
+            value = serverUrl,
+            onValueChange = { serverUrl = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Server URL") },
+            placeholder = { Text("http://localhost:8137") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            isError = normalizedUrl == null,
+            supportingText = if (normalizedUrl == null) {
+                { Text("Enter a valid HTTP or HTTPS server URL.") }
+            } else null
+        )
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("API key (optional)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            visualTransformation = PasswordVisualTransformation()
+        )
+        TextButton(
+            onClick = { viewModel.setCloudServer(serverUrl, apiKey) },
+            enabled = normalizedUrl != null && unsaved,
+            modifier = Modifier.align(Alignment.End)
+        ) { Text("Save") }
+
+        OutlinedButton(
+            onClick = { viewModel.syncLatestModel() },
+            enabled = !unsaved && syncStatus != AdasViewModel.ModelSyncStatus.SYNCING,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Sync latest model (OTA)") }
+        val (statusText, statusColor) = when (syncStatus) {
+            AdasViewModel.ModelSyncStatus.IDLE -> "Idle" to colors.hudDim
+            AdasViewModel.ModelSyncStatus.SYNCING -> "Syncing…" to colors.cyan
+            AdasViewModel.ModelSyncStatus.UPDATED -> "Model up to date" to colors.green
+            AdasViewModel.ModelSyncStatus.FAILED -> "Sync failed (check Wi-Fi/server)" to colors.danger
+        }
+        Text(
+            text = statusText,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = statusColor
+        )
     }
 }
 
@@ -180,6 +234,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
     val colors = AdasTheme.colors
     val obdState by viewModel.obdConnectionState.collectAsState()
     val speedKmh by viewModel.speedKmh.collectAsState()
+    val speedSource by viewModel.speedSource.collectAsState()
     val rpm by viewModel.rpm.collectAsState()
     val coolantC by viewModel.coolantC.collectAsState()
     val throttlePct by viewModel.throttlePct.collectAsState()
@@ -219,7 +274,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
         else                            -> colors.amber
     }
 
-    SettingsSectionHeader("VEHICLE TELEMETRY (OBD-II)")
+    SettingsSectionHeader("Vehicle telemetry · OBD-II")
     Spacer(modifier = Modifier.height(12.dp))
 
     // Status + live speed
@@ -232,15 +287,15 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
         Text(
             text = "Adapter Status",
             fontFamily = HudFontFamily,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = colors.hudText,
             modifier = Modifier.weight(1f)
         )
         Text(
-            text = speedKmh?.let { "$statusText  ·  $it km/h" } ?: statusText,
+            text = speedKmh?.let { "$statusText  ·  $it km/h (${speedSource.name})" } ?: statusText,
             fontFamily = HudFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = statusColor
         )
     }
@@ -249,7 +304,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
             Text(
                 text = it,
                 fontFamily = HudFontFamily,
-                fontSize = 10.sp,
+                fontSize = 13.sp,
                 color = colors.offline.copy(alpha = 0.85f)
             )
         }
@@ -271,7 +326,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
             Text(
                 text = "Engine",
                 fontFamily = HudFontFamily,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = colors.hudText,
                 modifier = Modifier.weight(1f)
             )
@@ -279,7 +334,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
                 text = secondary.joinToString("  ·  "),
                 fontFamily = HudFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = colors.cyan
             )
         }
@@ -296,13 +351,13 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
             Text(
                 text = "Simulated Telemetry",
                 fontFamily = HudFontFamily,
-                fontSize = 13.sp,
+                fontSize = 16.sp,
                 color = colors.textPrimary
             )
             Text(
                 text = "Bench test with a synthetic speed curve (no car)",
                 fontFamily = HudFontFamily,
-                fontSize = 10.sp,
+                fontSize = 13.sp,
                 color = colors.hudDim
             )
         }
@@ -322,11 +377,12 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
 
     // Connect / Disconnect a real ELM327 BLE adapter (disabled while simulating)
     val buttonEnabled = !isSimulated
-    val buttonLabel = if (isActive) "DISCONNECT ADAPTER" else "CONNECT BLE ADAPTER"
+    val buttonLabel = if (isActive) "Disconnect adapter" else "Connect Bluetooth adapter"
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(13.dp))
             .background(
                 if (buttonEnabled) colors.cyan.copy(alpha = 0.15f)
                 else colors.hudDim.copy(alpha = 0.08f)
@@ -352,7 +408,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
             text = buttonLabel,
             fontFamily = HudFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             letterSpacing = 1.sp,
             color = if (buttonEnabled) colors.cyan else colors.hudDim
         )
@@ -407,28 +463,28 @@ private fun AdasGuardSection(viewModel: AdasViewModel) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Board Verdict",
+            text = "Board status",
             fontFamily = HudFontFamily,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = colors.hudText,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = verdictText + if (verdict.simulated) " · SIM" else "",
+            modifier = Modifier.weight(1.4f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
             fontFamily = HudFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = verdictColor
         )
     }
     Text(
-        text = "When on, collision alerts follow the board: shown when trusted, labelled when degraded, " +
-            "and switched off when it reports NOT TRUSTED or goes silent. Heartbeats are sent only while " +
-            "the ADAS camera is producing detections, so the board alarms if detection stops.",
+        text = "The board pauses alerts if it loses trust or stops responding. Start a drive to send camera heartbeats.",
         fontFamily = HudFontFamily,
-        fontSize = 10.sp,
+        fontSize = 13.sp,
         color = colors.hudDim,
-        lineHeight = 14.sp
+        lineHeight = 18.sp
     )
 
     Spacer(modifier = Modifier.height(10.dp))
@@ -441,13 +497,13 @@ private fun AdasGuardSection(viewModel: AdasViewModel) {
             Text(
                 text = "Simulated Board",
                 fontFamily = HudFontFamily,
-                fontSize = 13.sp,
+                fontSize = 16.sp,
                 color = colors.textPrimary
             )
             Text(
-                text = "In-app twin of the board's policy (no hardware)",
+                text = "Try the monitor without hardware.",
                 fontFamily = HudFontFamily,
-                fontSize = 10.sp,
+                fontSize = 13.sp,
                 color = colors.hudDim
             )
         }
@@ -487,39 +543,22 @@ private fun AdasGuardSection(viewModel: AdasViewModel) {
 @Composable
 private fun GuardButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = AdasTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (enabled) colors.cyan.copy(alpha = 0.15f)
-                else colors.hudDim.copy(alpha = 0.08f)
-            )
-            .then(if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(vertical = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontFamily = HudFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
-            letterSpacing = 1.sp,
-            color = if (enabled) colors.cyan else colors.hudDim
+    androidx.compose.material3.Button(
+        onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(13.dp),
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = colors.cyan, contentColor = colors.background,
+            disabledContainerColor = colors.glassStroke.copy(alpha = 0.65f), disabledContentColor = colors.hudDim
         )
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
 private fun SettingsSectionHeader(title: String) {
-    Text(
-        text = title,
-        fontFamily = HudFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 10.sp,
-        letterSpacing = 2.sp,
-        color = AdasTheme.colors.hudDim
-    )
+    Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 21.sp,
+        color = AdasTheme.colors.cyan)
 }
 
 @Composable
@@ -533,15 +572,15 @@ private fun SettingsThemeRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Night Mode Theme",
+                text = "Dark mode",
                 fontFamily = HudFontFamily,
                 fontSize = 13.sp,
                 color = AdasTheme.colors.textPrimary
             )
             Text(
-                text = if (isDarkTheme) "High-contrast tactical night theme" else "Daylight high-contrast theme",
+                text = if (isDarkTheme) "Use a dark background for night driving." else "Use a light background for daylight.",
                 fontFamily = HudFontFamily,
-                fontSize = 10.sp,
+                fontSize = 13.sp,
                 color = AdasTheme.colors.hudDim
             )
         }
@@ -558,19 +597,12 @@ private fun SettingsThemeRow(
     }
 }
 
-/**
- * Driver monitoring (DDAWS / AIS-184) controls: live driver state, the calibrated
- * baseline, PERCLOS, and the bench simulator toggle.
- *
- * The real front-camera source is not wired yet (it needs the MediaPipe dependency
- * and the face_landmarker.task asset — see the note at the foot of
- * dms/FaceLandmarkSource.kt), so the simulator is the only source today. The
- * analyzer behind it is the production one.
- */
 @Composable
 private fun DriverMonitoringSection(viewModel: AdasViewModel) {
     val colors = AdasTheme.colors
     val dms by viewModel.dmsState.collectAsState()
+    val live by viewModel.liveDms.collectAsState()
+    val source by viewModel.dmsSourceState.collectAsState()
     val isSimulated by viewModel.isDmsSimulated.collectAsState()
 
     val phaseText = when (dms.phase) {
@@ -587,7 +619,19 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
         else -> colors.amber
     }
 
-    SettingsSectionHeader("DRIVER MONITORING (DDAWS · AIS-184)")
+    SettingsSectionHeader("Driver monitoring · Experimental")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Front camera", color = colors.hudText, fontSize = 13.sp)
+            Text(
+                if (live && source == com.example.adas.dms.DmsSourceState.ERROR)
+                    "Unavailable · dual cameras or face tracking unsupported"
+                else "Requires concurrent cameras. Driver images stay in memory.",
+                color = colors.hudDim, fontSize = 11.sp
+            )
+        }
+        Switch(checked = live, onCheckedChange = viewModel::setLiveDms)
+    }
     Spacer(modifier = Modifier.height(12.dp))
 
     Row(
@@ -599,7 +643,7 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
         Text(
             text = "Driver State",
             fontFamily = HudFontFamily,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = colors.hudText,
             modifier = Modifier.weight(1f)
         )
@@ -607,7 +651,7 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
             text = phaseText,
             fontFamily = HudFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = phaseColor
         )
     }
@@ -628,7 +672,7 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
             Text(
                 text = "Fatigue",
                 fontFamily = HudFontFamily,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = colors.hudText,
                 modifier = Modifier.weight(1f)
             )
@@ -636,7 +680,7 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
                 text = metrics.joinToString("  ·  "),
                 fontFamily = HudFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = colors.cyan
             )
         }
@@ -646,7 +690,7 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
         Text(
             text = dms.message,
             fontFamily = HudFontFamily,
-            fontSize = 10.sp,
+            fontSize = 13.sp,
             color = phaseColor.copy(alpha = 0.85f)
         )
     }
@@ -661,13 +705,13 @@ private fun DriverMonitoringSection(viewModel: AdasViewModel) {
             Text(
                 text = "Simulated Driver",
                 fontFamily = HudFontFamily,
-                fontSize = 13.sp,
+                fontSize = 16.sp,
                 color = colors.textPrimary
             )
             Text(
                 text = "Bench test a scripted drowsy driver (no camera)",
                 fontFamily = HudFontFamily,
-                fontSize = 10.sp,
+                fontSize = 13.sp,
                 color = colors.hudDim
             )
         }
@@ -695,7 +739,7 @@ private fun SettingsInfoRow(label: String, value: String) {
         Text(
             text = label,
             fontFamily = HudFontFamily,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = AdasTheme.colors.hudText,
             modifier = Modifier.weight(1f)
         )
@@ -703,7 +747,7 @@ private fun SettingsInfoRow(label: String, value: String) {
             text = value,
             fontFamily = HudFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             color = AdasTheme.colors.cyan
         )
     }

@@ -5,8 +5,7 @@ enforced in code, not just in docs.
 
 The go-to-market is "license the pipeline, not the model": a partner supplies
 their own (commercially usable) road data and this pipeline trains a v2 model
-they own outright. Two hard rules make that clean, and this script REFUSES to
-run if either is violated:
+they own outright. This script enforces three rules:
 
   RULE 1 — v2 must start from STOCK weights (e.g. yolov8n.pt), NEVER from the
            IDD-trained best.pt. Fine-tuning off the IDD checkpoint makes the
@@ -36,6 +35,25 @@ Usage:
         --data /path/to/partner_data.yaml --data-license commercial
 
 Same knobs as train.py otherwise (imgsz MUST stay 320 to match the app).
+
+Training augmentations (YOLOv8): pass --copy-paste, --mosaic and --mixup with
+values in [0, 1]. Copy-paste requires polygon labels. --class-balance optionally
+takes a power in [0, 1] (default when supplied: 1) and uses Ultralytics cls_pw.
+For RF-DETR, prepare an augmented/balanced COCO training split upstream. The
+RF-DETR trainer used here has no equivalent multi-image augmentation hooks.
+
+RF-DETR Large -> Nano distillation plan (Apache-2.0):
+    Obtain the published rf-detr-large.pth from Roboflow and pass its local path
+    as --teacher-checkpoint with --arch rfdetr and stock rf-detr-nano.pth.
+    The trainer records the verified teacher and student lineage in provenance.
+    For offline distillation, run Large on approved partner training frames,
+    map detections to the partner taxonomy, review the resulting pseudo-labels,
+    and add them to a COCO training split for Nano. Keep validation/test splits
+    human-labeled and hold them out of pseudo-label generation. This script
+    trains Nano on the supplied split. Teacher inference and distillation loss
+    are outside this trainer.
+    Jev may select or prioritize frames for annotation. Jev outputs may never
+    be used as training targets, pseudo-labels, or a distillation teacher.
 """
 import argparse
 import hashlib
@@ -43,9 +61,15 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 # Filename fragments that indicate an IDD-derived checkpoint or dataset.
 IDD_MARKERS = ("idd", "india_driving", "india-driving", "insaan")
+RFDETR_TEACHER = "rf-detr-large.pth"
+# Published in Roboflow's rfdetr.assets.model_weights.ModelWeights registry.
+RFDETR_TEACHER_MD5 = "992c8e862aa733a7bb2777e45d49f1a0"
+RFDETR_NANO_MD5 = "fb6504cce7fbdc783f7a46991f07639f"
+AUGMENTATION_OPTIONS = ("copy_paste", "mosaic", "mixup", "class_balance")
 
 # Supported detector architectures and their licensing posture.
 #
@@ -85,16 +109,14 @@ def die(msg: str) -> None:
 def check_weights(weights: str, arch: str = "yolov8") -> None:
     """RULE 1: start from stock weights only, for the chosen architecture."""
     base = os.path.basename(weights).lower()
-    if any(m in base for m in IDD_MARKERS):
+    if any(m in weights.lower() or m in os.path.realpath(weights).lower() for m in IDD_MARKERS):
         die(f"Weights '{weights}' look IDD-derived. v2 must start from stock "
             f"weights (e.g. {ARCHITECTURES[arch]['default_weights']}), never the "
             f"IDD best.pt.")
     known = ARCHITECTURES[arch]["stock_weights"]
     if base not in known:
-        # A partner may legitimately resume THEIR OWN v2 run; require the flag.
-        print(f"NOTE: '{base}' is not a known stock {arch} checkpoint. Only proceed "
-              f"if this is a resume of a previous *v2* run (never anything trained "
-              f"on IDD).")
+        die(f"'{base}' is not a recognized stock {arch} checkpoint. "
+            f"Start from {ARCHITECTURES[arch]['default_weights']} or another stock variant.")
 
 
 def check_framework_license(arch: str, accept_agpl: bool) -> dict:
@@ -118,20 +140,63 @@ def check_framework_license(arch: str, accept_agpl: bool) -> dict:
 
 def check_dataset(data_yaml: str, license_ack: str) -> None:
     """RULE 2: dataset must be non-IDD and its provenance acknowledged."""
-    p = data_yaml.lower()
-    if any(m in p for m in IDD_MARKERS):
+    path = Path(data_yaml)
+    if any(m in data_yaml.lower() or m in str(path.resolve()).lower() for m in IDD_MARKERS):
         die(f"Dataset path '{data_yaml}' looks like IDD. v2 requires commercially "
             f"usable data (partner-supplied, self-collected, or commercially licensed).")
     try:
-        with open(data_yaml, "r", encoding="utf-8") as f:
-            content = f.read().lower()
-        if any(m in content for m in IDD_MARKERS):
-            die(f"'{data_yaml}' references IDD paths/names internally.")
+        configs = [path]
+        if path.is_dir():
+            configs = [path / split / "_annotations.coco.json" for split in ("train", "valid", "test")]
+            configs = [config for config in configs if config.is_file()]
+            if not configs:
+                die(f"Dataset directory '{data_yaml}' has no COCO annotation indexes.")
+        for config in configs:
+            if any(m in config.read_text(encoding="utf-8").lower() for m in IDD_MARKERS):
+                die(f"'{config}' references IDD paths/names internally.")
     except FileNotFoundError:
         die(f"Dataset config not found: {data_yaml}")
     if license_ack not in ("commercial", "self-collected", "partner"):
         die("You must acknowledge data provenance with --data-license "
             "{commercial|self-collected|partner}. IDD is not an option for v2.")
+
+
+def check_teacher(args: argparse.Namespace) -> dict | None:
+    """Verify the optional official Large teacher and record its intended role."""
+    if not args.teacher_checkpoint:
+        return None
+    if args.arch != "rfdetr" or os.path.basename(args.weights).lower() != "rf-detr-nano.pth":
+        die("--teacher-checkpoint requires --arch rfdetr with stock RF-DETR Nano student weights.")
+    path = Path(args.teacher_checkpoint)
+    check_weights(str(path), "rfdetr")
+    if path.name.lower() != RFDETR_TEACHER or not path.is_file():
+        die("--teacher-checkpoint must point to the published local rf-detr-large.pth.")
+    if _file_hash(path, hashlib.md5(usedforsecurity=False)) != RFDETR_TEACHER_MD5:
+        die("Teacher checkpoint does not match Roboflow's published RF-DETR Large weights.")
+    if os.path.isfile(args.weights):
+        if _file_hash(args.weights, hashlib.md5(usedforsecurity=False)) != RFDETR_NANO_MD5:
+            die("Student checkpoint does not match Roboflow's published RF-DETR Nano weights.")
+    return {
+        "method": "offline-pseudo-labeling",
+        "status": "planned",
+        "teacher_arch": "RF-DETR Large",
+        "teacher_checkpoint": str(path.resolve()),
+        "teacher_checkpoint_sha256": _sha256(path),
+        "teacher_license": "Apache-2.0",
+        "student_arch": "RF-DETR Nano",
+        "jev_role": "curator-only",
+    }
+
+
+def augmentation_value(value: str) -> float:
+    number = float(value)
+    if not 0 <= number <= 1:
+        raise argparse.ArgumentTypeError("expected a value between 0 and 1")
+    return number
+
+
+def augmentation_settings(args: argparse.Namespace) -> dict:
+    return {name: getattr(args, name, None) for name in AUGMENTATION_OPTIONS}
 
 
 def write_provenance(args, out_dir: str) -> None:
@@ -151,6 +216,8 @@ def write_provenance(args, out_dir: str) -> None:
         "data_license_ack": args.data_license,
         "imgsz": args.imgsz,
         "epochs": args.epochs,
+        "augmentations": augmentation_settings(args),
+        "distillation": getattr(args, "distillation", None),
         # The whole point of the firewall, reduced to one auditable boolean:
         # no IDD lineage (enforced above) AND no copyleft framework obligation.
         "commercially_clean": bool(permissive),
@@ -170,22 +237,29 @@ def write_provenance(args, out_dir: str) -> None:
     print(f"Provenance manifest: {path}")
 
 
-def _sha256(path: str):
+def _file_hash(path: str | Path, digest) -> str | None:
     try:
-        h = hashlib.sha256()
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        return h.hexdigest()
+                digest.update(chunk)
+        return digest.hexdigest()
     except OSError:
         return None  # e.g. weights not downloaded yet — Ultralytics will fetch
 
 
-def train_yolov8(args) -> None:
+def _sha256(path: str | Path) -> str | None:
+    return _file_hash(path, hashlib.sha256())
+
+
+def train_yolov8(args) -> str:
     """Legacy path. Requires an Ultralytics Enterprise License to ship."""
     from ultralytics import YOLO
 
     model = YOLO(args.weights)
+    augmentations = {
+        "cls_pw" if name == "class_balance" else name: value
+        for name, value in augmentation_settings(args).items() if value is not None
+    }
     model.train(
         data=args.data,
         imgsz=args.imgsz,
@@ -194,7 +268,9 @@ def train_yolov8(args) -> None:
         patience=args.patience,
         device=args.device,
         name=args.name,
+        **augmentations,
     )
+    return str(model.trainer.save_dir)
 
 
 def train_rfdetr(args) -> None:
@@ -232,7 +308,7 @@ def train_rfdetr(args) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Train the v2 (commercial-track) detector")
     ap.add_argument("--data", required=True,
-                    help="Partner/self-collected dataset data.yaml (non-IDD)")
+                    help="Commercially usable data.yaml or RF-DETR COCO dataset directory (non-IDD)")
     ap.add_argument("--data-license", required=True,
                     choices=["commercial", "self-collected", "partner"],
                     help="Provenance acknowledgement for the training data")
@@ -254,6 +330,12 @@ def main() -> None:
     ap.add_argument("--device", default="0", help="'0' = first GPU (ROCm), or 'cpu'")
     ap.add_argument("--name", default=None,
                     help="Run name; defaults to v2_<arch>")
+    ap.add_argument("--copy-paste", type=augmentation_value, help="YOLO copy-paste fraction (requires polygon labels)")
+    ap.add_argument("--mosaic", type=augmentation_value, help="YOLO mosaic probability")
+    ap.add_argument("--mixup", type=augmentation_value, help="YOLO mixup probability")
+    ap.add_argument("--class-balance", type=augmentation_value, nargs="?", const=1.0,
+                    help="YOLO inverse-class-frequency loss weighting power (0 to 1)")
+    ap.add_argument("--teacher-checkpoint", help="Published RF-DETR Large checkpoint for Nano distillation provenance")
     ap.add_argument("--check-only", action="store_true",
                     help="Run the firewall checks + write provenance, skip training")
     args = ap.parse_args()
@@ -266,6 +348,9 @@ def main() -> None:
     spec = check_framework_license(args.arch, args.accept_agpl)   # RULE 3
     check_weights(args.weights, args.arch)                        # RULE 1
     check_dataset(args.data, args.data_license)                   # RULE 2
+    args.distillation = check_teacher(args)
+    if args.arch == "rfdetr" and any(augmentation_settings(args).values()):
+        ap.error("These augmentation hooks require --arch yolov8. For RF-DETR, prepare the COCO training split upstream.")
     print(f"Firewall checks passed: {spec['framework']} ({spec['license']}), "
           f"stock base weights, non-IDD data acknowledged.")
     if spec["permissive"]:
@@ -276,8 +361,8 @@ def main() -> None:
               "required for commercial deployment (recorded via --accept-agpl).\n")
 
     out_dir = os.path.join("runs", "detect", args.name)
-    write_provenance(args, out_dir)
     if args.check_only:
+        write_provenance(args, out_dir)
         print("--check-only: stopping before training.")
         return
 
@@ -286,7 +371,8 @@ def main() -> None:
     if args.arch == "rfdetr":
         train_rfdetr(args)
     else:
-        train_yolov8(args)
+        out_dir = train_yolov8(args)
+    write_provenance(args, out_dir)
     if args.arch == "rfdetr":
         best = os.path.join(out_dir, "checkpoint_best_total.pth")
         print(f"\nDone. v2 weights: {best}")

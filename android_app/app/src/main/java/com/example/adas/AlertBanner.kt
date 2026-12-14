@@ -1,19 +1,8 @@
 package com.example.adas
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -22,66 +11,55 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.adas.theme.AdasTheme
-import com.example.adas.theme.HudFontFamily
+import com.example.adas.dms.DmsState
+import com.example.adas.dms.DriverAlertLevel
+import com.example.adas.lane.LaneState
 
-/**
- * Danger / caution banner that slides down from the top of the camera screen.
- * Appears when a pedestrian or motorcycle enters the center danger zone.
- * Pulses to draw the driver's attention.
- * Fully supports dynamic Light/Dark theme configurations.
- */
+/** Collision and unavailable notices take priority over ancillary alerts. */
+internal fun selectBanner(
+    collision: AdasViewModel.AlertState,
+    lane: LaneState,
+    driver: DmsState,
+    simulated: Boolean
+): AdasViewModel.AlertState {
+    if (collision.level != AdasViewModel.AlertLevel.NONE) return collision
+    if (!simulated && driver.alert == DriverAlertLevel.DANGER) {
+        return AdasViewModel.AlertState(AdasViewModel.AlertLevel.DANGER, driver.message)
+    }
+    if (lane.message.isNotBlank()) {
+        return AdasViewModel.AlertState(AdasViewModel.AlertLevel.CAUTION, lane.message)
+    }
+    if (!simulated && driver.alert == DriverAlertLevel.CAUTION) {
+        return AdasViewModel.AlertState(AdasViewModel.AlertLevel.CAUTION, driver.message)
+    }
+    return collision
+}
+
 @Composable
 fun AlertBanner(viewModel: AdasViewModel) {
-    val colors = AdasTheme.colors
-    val alertState by viewModel.alertState.collectAsState()
+    val collision by viewModel.alertState.collectAsState()
+    val lane by viewModel.laneState.collectAsState()
+    val speed by viewModel.speedKmh.collectAsState()
+    val simulatedSpeed by viewModel.isObdSimulated.collectAsState()
+    val driver by viewModel.dmsState.collectAsState()
+    val simulated by viewModel.isDmsSimulated.collectAsState()
+    val alertState = selectBanner(collision, if (speed == null || simulatedSpeed) LaneState() else lane, driver, simulated)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "alertPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.7f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(400, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
-    val isVisible = alertState.level != AdasViewModel.AlertLevel.NONE
-
-    val bannerColor = when (alertState.level) {
-        AdasViewModel.AlertLevel.DANGER  -> colors.danger.copy(alpha = pulseAlpha * 0.9f)
-        AdasViewModel.AlertLevel.CAUTION -> colors.amber.copy(alpha = pulseAlpha * 0.85f)
-        // ADAS-Guard turned alerts off: steady neutral grey, not a hazard color.
-        AdasViewModel.AlertLevel.UNAVAILABLE -> Color(0xFFBDBDBD)
-        else                             -> colors.danger
+    if (alertState.level == AdasViewModel.AlertLevel.NONE) return
+    val background = when (alertState.level) {
+        AdasViewModel.AlertLevel.DANGER -> Color(0xFFBA2F29)
+        AdasViewModel.AlertLevel.CAUTION -> Color(0xFFFFCF72)
+        else -> Color(0xFFE3E9F0)
     }
-
-    AnimatedVisibility(
-        visible = isVisible,
-        enter = slideInVertically(initialOffsetY = { -it }),
-        exit  = slideOutVertically(targetOffsetY  = { -it })
+    val tint = if (alertState.level == AdasViewModel.AlertLevel.DANGER) Color.White else Color(0xFF121C27)
+    Row(
+        Modifier.fillMaxWidth().background(background, RoundedCornerShape(15.dp)).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .wrapContentHeight()
-                .background(bannerColor)
-                .padding(vertical = 10.dp, horizontal = 16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = alertState.message,
-                fontFamily = HudFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                letterSpacing = 1.sp,
-                color = Color.Black,
-                textAlign = TextAlign.Center
-            )
-        }
+        Glyph(Symbol.Warn, tint)
+        Text(alertState.message.removePrefix("⚠️").trim(), color = tint, fontSize = 16.sp,
+            lineHeight = 21.sp, fontWeight = FontWeight.Bold)
     }
 }

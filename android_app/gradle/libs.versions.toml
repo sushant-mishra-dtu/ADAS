@@ -14,8 +14,8 @@ kotlin = "2.3.20"
 nav3Core = "1.0.1"
 lifecycleViewmodelNav3 = "2.10.0"
 cameraX = "1.4.2"
-tflite = "2.16.1"
-tfliteSupport = "0.4.4"
+tflite = "1.4.2"
+faceMesh = "16.0.0-beta3"
 accompanistPermissions = "0.37.3"
 
 [libraries]
@@ -48,11 +48,11 @@ camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "cam
 camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "cameraX" }
 camera-view = { module = "androidx.camera:camera-view", version.ref = "cameraX" }
 # TFLite
-tflite = { module = "org.tensorflow:tensorflow-lite", version.ref = "tflite" }
-tflite-support = { module = "org.tensorflow:tensorflow-lite-support", version.ref = "tfliteSupport" }
+tflite = { module = "com.google.ai.edge.litert:litert", version.ref = "tflite" }
+face-mesh = { module = "com.google.mlkit:face-mesh-detection", version.ref = "faceMesh" }
 # GPU delegate. NOT NNAPI: NNAPI is deprecated as of Android 15.
-tflite-gpu = { module = "org.tensorflow:tensorflow-lite-gpu", version.ref = "tflite" }
-tflite-gpu-api = { module = "org.tensorflow:tensorflow-lite-gpu-api", version.ref = "tflite" }
+tflite-gpu = { module = "com.google.ai.edge.litert:litert-gpu", version.ref = "tflite" }
+tflite-gpu-api = { module = "com.google.ai.edge.litert:litert-gpu-api", version.ref = "tflite" }
 # Accompanist Permissions
 accompanist-permissions = { module = "com.google.accompanist:accompanist-permissions", version.ref = "accompanistPermissions" }
 

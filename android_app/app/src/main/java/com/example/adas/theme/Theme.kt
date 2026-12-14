@@ -33,8 +33,11 @@ fun ADASTheme(
             onBackground = adasColors.textPrimary,
             surface      = adasColors.surface,
             onSurface    = adasColors.textPrimary,
+            surfaceContainerHigh = adasColors.surface,
+            outline = adasColors.hudDim,
+            onSurfaceVariant = adasColors.hudText,
             error        = adasColors.danger,
-            onError      = adasColors.textPrimary
+            onError      = adasColors.background
         )
     } else {
         lightColorScheme(
@@ -46,6 +49,9 @@ fun ADASTheme(
             onBackground = adasColors.textPrimary,
             surface      = adasColors.surface,
             onSurface    = adasColors.textPrimary,
+            surfaceContainerHigh = adasColors.surface,
+            outline = adasColors.hudDim,
+            onSurfaceVariant = adasColors.hudText,
             error        = adasColors.danger,
             onError      = adasColors.surface
         )

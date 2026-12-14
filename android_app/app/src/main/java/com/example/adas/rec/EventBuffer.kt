@@ -102,7 +102,7 @@ class EventBuffer<T>(
      *
      * @return true if this call started or extended a recording.
      */
-    fun trigger(reason: String, tMs: Long): Boolean {
+    fun trigger(reason: String, tMs: Long, manual: Boolean = false): Boolean {
         val startedAt = triggeredAtMs
         if (startedAt != null) {
             val extended = (tMs + postRollMs).coerceAtMost(startedAt + maxClipMs)
@@ -113,7 +113,7 @@ class EventBuffer<T>(
             return false
         }
 
-        lastClipEndedMs?.let { if (tMs - it < cooldownMs) return false }
+        if (!manual) lastClipEndedMs?.let { if (tMs - it < cooldownMs) return false }
 
         triggeredAtMs = tMs
         recordingEndsAtMs = tMs + postRollMs
@@ -123,6 +123,15 @@ class EventBuffer<T>(
 
     /** Close the current recording early (camera teardown, app backgrounded). */
     fun flush(tMs: Long): Clip<T>? = if (isRecording) finish(tMs) else null
+
+    /** The manual control finishes an active clip, including an automatic one. */
+    fun toggleManual(tMs: Long): Clip<T>? {
+        if (isRecording) return flush(tMs)
+        trigger("MANUAL", tMs, manual = true)
+        return null
+    }
+
+    fun endSession(tMs: Long): Clip<T>? = flush(tMs).also { reset() }
 
     /** Drop everything, including the cooldown. */
     fun reset() {

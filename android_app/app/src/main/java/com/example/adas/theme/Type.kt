@@ -6,64 +6,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Monospace font family for HUD readouts (FPS, confidence %, timestamps)
-// Uses system monospace as a reliable fallback — no asset needed
-val HudFontFamily = FontFamily.Monospace
+val HudFontFamily = FontFamily.SansSerif
 
 val AdasTypography = Typography(
-    // App title / screen titles
-    headlineLarge = TextStyle(
-        fontFamily = HudFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = 2.sp
-    ),
-    // Section headers (HUD bar labels)
-    headlineMedium = TextStyle(
-        fontFamily = HudFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 1.5.sp
-    ),
-    // HUD live readouts (FPS, object count)
-    titleLarge = TextStyle(
-        fontFamily = HudFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 1.sp
-    ),
-    // Body / description text
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.15.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
-    ),
-    // Button labels
-    labelLarge = TextStyle(
-        fontFamily = HudFontFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-        letterSpacing = 1.sp
-    ),
-    // Small HUD tags / badge labels
-    labelSmall = TextStyle(
-        fontFamily = HudFontFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.8.sp
-    )
+    headlineLarge = TextStyle(fontSize = 36.sp, lineHeight = 42.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-1.2).sp),
+    headlineMedium = TextStyle(fontSize = 26.sp, lineHeight = 32.sp,
+        fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    labelLarge = TextStyle(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold),
+    labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
 )
