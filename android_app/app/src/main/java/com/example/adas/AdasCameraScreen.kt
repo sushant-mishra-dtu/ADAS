@@ -31,7 +31,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.adas.geo.GeoLocation
 import com.example.adas.theme.AdasTheme
 import com.example.adas.theme.HudFontFamily
@@ -60,6 +62,12 @@ fun AdasCameraScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(lifecycleOwner, viewModel) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            playWarnings(context.applicationContext, viewModel)
+        }
+    }
 
     // GNSS: request location once, then stream fixes while the camera is on screen.
     val locationPermissions = rememberMultiplePermissionsState(

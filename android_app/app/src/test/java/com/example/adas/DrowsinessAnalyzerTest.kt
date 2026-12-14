@@ -400,6 +400,7 @@ class DrowsinessAnalyzerTest {
         var t = 0L
         while (t < 46_000) {
             val s = a.update(sim.frameAt(t), t)
+            assertEquals(s.alert, s.warning?.level ?: DriverAlertLevel.NONE)
             seen.add(s.alert)
             if (s.message.isNotEmpty()) messages.add(s.message)
             t += 66

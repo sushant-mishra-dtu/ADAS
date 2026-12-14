@@ -38,6 +38,8 @@ import com.example.adas.upload.AnomalyPacket
 import com.example.adas.upload.DetectionSummary
 import com.example.adas.upload.UploadClient
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -105,6 +107,10 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     private val _alertState = MutableStateFlow(AlertState())
     val alertState: StateFlow<AlertState> = _alertState.asStateFlow()
 
+    // No replay: resuming the camera must never announce a previous session's hazard.
+    private val _warningFrames = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val warningFrames = _warningFrames.asSharedFlow()
+
     /**
      * Forward collision warning.
      *
@@ -160,6 +166,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
             ThreatLevel.NONE -> AlertState(AlertLevel.NONE, "")
         }
         _alertState.value = guardGate(rawAlert, guard.verdict.value)
+        _warningFrames.tryEmit(Unit)
     }
 
     // ── ADAS-Guard (RA6E2 trust monitor) ──────────────────────────────────────
@@ -193,10 +200,13 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _laneState = MutableStateFlow(LaneState())
     val laneState: StateFlow<LaneState> = _laneState.asStateFlow()
+    internal var lastLaneUpdateMs = Long.MIN_VALUE
+        private set
 
     /** Fitted lane boundaries from the analyzer; either may be null. */
     fun updateLane(left: LaneLine?, right: LaneLine?) {
         _laneState.value = laneTracker.update(left, right, _speedKmh.value)
+        lastLaneUpdateMs = SystemClock.elapsedRealtime()
     }
 
     // ── Event recording (REC) ─────────────────────────────────────────────────

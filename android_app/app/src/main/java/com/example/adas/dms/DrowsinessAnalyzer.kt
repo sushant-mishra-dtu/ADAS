@@ -37,6 +37,14 @@ enum class DmsPhase {
 /** Severity of the driver-state warning, mirroring the road-facing alert levels. */
 enum class DriverAlertLevel { NONE, CAUTION, DANGER }
 
+enum class DriverWarning(val level: DriverAlertLevel, val speech: String) {
+    MICROSLEEP(DriverAlertLevel.DANGER, "Warning. Eyes closed."),
+    DISTRACTED(DriverAlertLevel.DANGER, "Warning. Eyes off the road."),
+    DROWSY(DriverAlertLevel.DANGER, "Warning. Driver drowsiness detected."),
+    FATIGUE(DriverAlertLevel.CAUTION, "Caution. Driver fatigue detected."),
+    NO_FACE(DriverAlertLevel.CAUTION, "Driver not visible. Check camera.")
+}
+
 /**
  * Tunables. Defaults follow the common DMS literature; they are the numbers to
  * revisit after a real drive, not constants to trust blindly.
@@ -91,7 +99,8 @@ data class DmsState(
     /** Calibration completion in [0,1]; 1 once monitoring. */
     val calibrationProgress: Float = 0f,
     /** This driver's neutral EAR, once calibrated. */
-    val baselineEar: Float? = null
+    val baselineEar: Float? = null,
+    val warning: DriverWarning? = null
 )
 
 class DrowsinessAnalyzer(private val config: DmsConfig = DmsConfig()) {
@@ -215,7 +224,8 @@ class DrowsinessAnalyzer(private val config: DmsConfig = DmsConfig()) {
             phase = DmsPhase.NO_FACE
             return DmsState(
                 phase = DmsPhase.NO_FACE,
-                alert = DriverAlertLevel.CAUTION,
+                alert = DriverWarning.NO_FACE.level,
+                warning = DriverWarning.NO_FACE,
                 message = "⚠️  DRIVER NOT VISIBLE — CHECK CAMERA",
                 perclos = perclos(nowMs),
                 yawns = yawnTimes.size,
@@ -261,31 +271,32 @@ class DrowsinessAnalyzer(private val config: DmsConfig = DmsConfig()) {
         val awayMs = lookingAwaySinceMs?.let { nowMs - it } ?: 0L
 
         // Severity ladder — most acute first.
-        val (alert, message) = when {
+        val (warning, message) = when {
             eyesClosedMs >= config.microsleepMs ->
-                DriverAlertLevel.DANGER to "⚠️  MICROSLEEP — EYES CLOSED ${eyesClosedMs / 1000}s"
+                DriverWarning.MICROSLEEP to "⚠️  MICROSLEEP — EYES CLOSED ${eyesClosedMs / 1000}s"
 
             awayMs >= config.distractionMs ->
-                DriverAlertLevel.DANGER to "⚠️  EYES OFF ROAD — LOOK AHEAD"
+                DriverWarning.DISTRACTED to "⚠️  EYES OFF ROAD — LOOK AHEAD"
 
             perclosReady && perclos >= config.perclosDanger ->
-                DriverAlertLevel.DANGER to
+                DriverWarning.DROWSY to
                     "⚠️  DRIVER DROWSY — STOP AND REST  ·  PERCLOS ${pct(perclos)}"
 
             perclosReady && perclos >= config.perclosCaution ->
-                DriverAlertLevel.CAUTION to
+                DriverWarning.FATIGUE to
                     "⚠️  FATIGUE DETECTED — TAKE A BREAK  ·  PERCLOS ${pct(perclos)}"
 
             yawnTimes.size >= config.yawnCautionCount ->
-                DriverAlertLevel.CAUTION to
+                DriverWarning.FATIGUE to
                     "⚠️  ${yawnTimes.size} YAWNS — FATIGUE LIKELY"
 
-            else -> DriverAlertLevel.NONE to ""
+            else -> null to ""
         }
 
         return DmsState(
             phase = DmsPhase.MONITORING,
-            alert = alert,
+            alert = warning?.level ?: DriverAlertLevel.NONE,
+            warning = warning,
             message = message,
             perclos = perclos,
             ear = ear,
