@@ -538,11 +538,9 @@ ADAS/
 
 ## Contributors
 
-**[Sushant Mishra](https://github.com/sushant-mishra-dtu)** started ADAS and leads development. He built the Android camera and detection pipeline, fine-tuned the model for Indian roads, and integrated the cloud service and ADAS-Guard.
+**[Sushant Mishra](https://github.com/sushant-mishra-dtu)** founded ADAS and is its lead developer and primary contributor. He built the Android camera and detection pipeline, fine-tuned the model for Indian roads, and integrated the cloud service and ADAS-Guard.
 
-**[Shiven Taparia](https://github.com/shiventaparia)** added [spoken warnings](https://github.com/sushant-mishra-dtu/ADAS/pull/2) for collision risks, lane departures and driver monitoring. He also added tests for alert priority, repeat suppression and Guard status.
-
-Shiven estimates that Sushant contributed **85%** of their combined work and Shiven contributed **15%**.
+**[Shiven Taparia](https://github.com/shiventaparia)** implemented [spoken warnings in the Android app](https://github.com/sushant-mishra-dtu/ADAS/pull/2) for collision risks, lane departures and driver monitoring. He also wrote tests for warning priority, duplicate suppression and how the app handles stale or untrusted Guard status.
 
 **[Janvi Gahlot](https://github.com/jazzz7468-eng)** contributed Android UI updates and early work on Kalman tracking and adaptive thresholds.
 
