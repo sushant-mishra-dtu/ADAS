@@ -9,7 +9,8 @@
 [![TFLite](https://img.shields.io/badge/Inference-TensorFlow%20Lite-FF6F00?style=for-the-badge&logo=tensorflow&logoColor=white)](#inference-engine)
 [![CameraX](https://img.shields.io/badge/Camera-CameraX%201.4-4285F4?style=for-the-badge&logo=google&logoColor=white)](#camerax-pipeline)
 [![APK](https://img.shields.io/badge/Download-Debug%20APK%20%7E27MB-4CAF50?style=for-the-badge)](#download--install)
-[![Personal Project](https://img.shields.io/badge/Project-Personal-FF4081?style=for-the-badge&logo=github&logoColor=white)](#)
+
+Led by [Sushant Mishra](https://github.com/sushant-mishra-dtu) · [Contributors](#contributors)
 
 </div>
 
@@ -30,6 +31,7 @@
 - [Plugging in a Real Model](#plugging-in-a-real-tflite-model)
 - [Tech Stack](#tech-stack)
 - [Roadmap](#roadmap)
+- [Contributors](#contributors)
 - [License](#license)
 
 ---
@@ -534,6 +536,18 @@ ADAS/
 
 ---
 
+## Contributors
+
+**[Sushant Mishra](https://github.com/sushant-mishra-dtu)** started ADAS and leads development. He built the Android camera and detection pipeline, fine-tuned the model for Indian roads, and integrated the cloud service and ADAS-Guard.
+
+**[Shiven Taparia](https://github.com/shiventaparia)** added [spoken warnings](https://github.com/sushant-mishra-dtu/ADAS/pull/2) for collision risks, lane departures and driver monitoring. He also added tests for alert priority, repeat suppression and Guard status.
+
+Shiven estimates that Sushant contributed **85%** of their combined work and Shiven contributed **15%**.
+
+**[Janvi Gahlot](https://github.com/jazzz7468-eng)** contributed Android UI updates and early work on Kalman tracking and adaptive thresholds.
+
+---
+
 ## License
 
 **Code:** MIT — see [LICENSE](LICENSE).
@@ -556,8 +570,6 @@ images. Full terms and the code-vs-model split are in
 ---
 
 <div align="center">
-
-**A personal project by [Sushant](https://github.com/sushant-mishra-dtu)**
 
 **Making India's roads safer, one edge case at a time.**
 
