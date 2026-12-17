@@ -40,8 +40,10 @@ import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -183,6 +185,12 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     private val _alertState = MutableStateFlow(AlertState())
     val alertState: StateFlow<AlertState> = _alertState.asStateFlow()
 
+    // Ticks once per analyzed frame, so spoken warnings (WarningSpeech.kt) can re-read
+    // the current state.
+    // No replay: resuming the camera must never announce a previous session's hazard.
+    private val _warningFrames = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val warningFrames = _warningFrames.asSharedFlow()
+
     /**
      * Forward collision warning.
      *
@@ -261,6 +269,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
             ThreatLevel.NONE -> AlertState(AlertLevel.NONE, "")
         }
         _alertState.value = guardGate(rawAlert, guard.verdict.value)
+        _warningFrames.tryEmit(Unit)
     }
 
     // ── ADAS-Guard (RA6E2 trust monitor) ──────────────────────────────────────
@@ -577,6 +586,14 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     fun setUseGpuDelegate(enabled: Boolean) {
         _useGpuDelegate.value = enabled
         preferences.edit().putBoolean("gpu_delegate", enabled).apply()
+    }
+
+    private val _voiceWarnings = MutableStateFlow(preferences.getBoolean("voice_warnings", true))
+    val voiceWarnings: StateFlow<Boolean> = _voiceWarnings.asStateFlow()
+
+    fun setVoiceWarnings(enabled: Boolean) {
+        _voiceWarnings.value = enabled
+        preferences.edit().putBoolean("voice_warnings", enabled).apply()
     }
 
     fun toggleTheme() {

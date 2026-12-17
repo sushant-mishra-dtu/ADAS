@@ -17,7 +17,14 @@ import com.example.adas.dms.DmsState
 import com.example.adas.dms.DriverAlertLevel
 import com.example.adas.lane.LaneState
 
-/** Collision and unavailable notices take priority over ancillary alerts. */
+/** Lane warnings need a real speed: the departure gate is meaningless without one. */
+internal fun shownLane(lane: LaneState, speedKmh: Int?, simulatedSpeed: Boolean): LaneState =
+    if (speedKmh == null || simulatedSpeed) LaneState() else lane
+
+/**
+ * Collision and unavailable notices take priority over ancillary alerts.
+ * [spokenWarning] follows the same order; change both together.
+ */
 internal fun selectBanner(
     collision: AdasViewModel.AlertState,
     lane: LaneState,
@@ -45,7 +52,7 @@ fun AlertBanner(viewModel: AdasViewModel) {
     val simulatedSpeed by viewModel.isObdSimulated.collectAsState()
     val driver by viewModel.dmsState.collectAsState()
     val simulated by viewModel.isDmsSimulated.collectAsState()
-    val alertState = selectBanner(collision, if (speed == null || simulatedSpeed) LaneState() else lane, driver, simulated)
+    val alertState = selectBanner(collision, shownLane(lane, speed, simulatedSpeed), driver, simulated)
 
     if (alertState.level == AdasViewModel.AlertLevel.NONE) return
     val background = when (alertState.level) {

@@ -29,8 +29,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.adas.dms.DmsSourceState
 import com.example.adas.dms.DriverAnalyzer
 import com.example.adas.theme.AdasTheme
@@ -69,6 +71,7 @@ fun AdasCameraScreen(
     val detections by viewModel.detections.collectAsState()
     val liveDms by viewModel.liveDms.collectAsState()
     val useGpu by viewModel.useGpuDelegate.collectAsState()
+    val voiceWarnings by viewModel.voiceWarnings.collectAsState()
     val rec by viewModel.recorderState.collectAsState()
     var showSettings by remember { mutableStateOf(false) }
     var showEventLog by remember { mutableStateOf(false) }
@@ -97,6 +100,14 @@ fun AdasCameraScreen(
     LifecycleStartEffect(locationGranted) {
         if (locationGranted) viewModel.startGnss()
         onStopOrDispose { viewModel.stopGnss() }
+    }
+    // Below the event-log return, so opening the log also ends any speech in progress.
+    // Switching voice off cancels this effect, which stops speech and frees the engine.
+    LaunchedEffect(lifecycleOwner, viewModel, voiceWarnings) {
+        if (!voiceWarnings) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            playWarnings(context.applicationContext, viewModel)
+        }
     }
     val previewView = remember {
         PreviewView(context).apply {

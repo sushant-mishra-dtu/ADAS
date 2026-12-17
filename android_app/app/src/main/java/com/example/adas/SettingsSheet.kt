@@ -84,6 +84,7 @@ internal fun SettingsContent(viewModel: AdasViewModel, onDismiss: () -> Unit) {
     val location by viewModel.location.collectAsState()
     val health by viewModel.health.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
+    val voiceWarnings by viewModel.voiceWarnings.collectAsState()
     val useGpu by viewModel.useGpuDelegate.collectAsState()
     val inferenceInfo by viewModel.inferenceInfo.collectAsState()
     Column(Modifier.fillMaxWidth().background(colors.background)) {
@@ -100,7 +101,24 @@ internal fun SettingsContent(viewModel: AdasViewModel, onDismiss: () -> Unit) {
             if (viewModel.guard.available) {
                 SettingsGroup { AdasGuardSection(viewModel) }
             }
-            SettingsGroup { SettingsThemeRow(isDarkTheme) { viewModel.toggleTheme() } }
+            SettingsGroup {
+                SettingsSwitchRow(
+                    title = "Voice warnings",
+                    description = if (voiceWarnings) "Speaks collision, lane and driver warnings."
+                        else "Off. Warnings appear on screen only.",
+                    checked = voiceWarnings,
+                    onCheckedChange = viewModel::setVoiceWarnings
+                )
+            }
+            SettingsGroup {
+                SettingsSwitchRow(
+                    title = "Dark mode",
+                    description = if (isDarkTheme) "Use a dark background for night driving."
+                        else "Use a light background for daylight.",
+                    checked = isDarkTheme,
+                    onCheckedChange = { viewModel.toggleTheme() }
+                )
+            }
             SettingsGroup { ObdTelemetrySection(viewModel) }
             SettingsGroup { DriverMonitoringSection(viewModel) }
             SettingsGroup {
@@ -562,9 +580,11 @@ private fun SettingsSectionHeader(title: String) {
 }
 
 @Composable
-private fun SettingsThemeRow(
-    isDarkTheme: Boolean,
-    onToggle: () -> Unit
+private fun SettingsSwitchRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -572,21 +592,21 @@ private fun SettingsThemeRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Dark mode",
+                text = title,
                 fontFamily = HudFontFamily,
                 fontSize = 13.sp,
                 color = AdasTheme.colors.textPrimary
             )
             Text(
-                text = if (isDarkTheme) "Use a dark background for night driving." else "Use a light background for daylight.",
+                text = description,
                 fontFamily = HudFontFamily,
                 fontSize = 13.sp,
                 color = AdasTheme.colors.hudDim
             )
         }
         Switch(
-            checked = isDarkTheme,
-            onCheckedChange = { onToggle() },
+            checked = checked,
+            onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor   = AdasTheme.colors.cyan,
                 checkedTrackColor   = AdasTheme.colors.cyan.copy(alpha = 0.3f),
