@@ -82,7 +82,11 @@ fun HomeScreen(
                     Text("Version ${BuildConfig.VERSION_NAME}  ·  Research build", color = c.cyan)
                     Text("ADAS uses your rear camera to detect road users and estimate closing speed. It can miss hazards and give false alerts. Stay focused on the road.")
                     Text("Clips stay on this device. People's faces may be visible. Check recordings before sharing.")
-                    Text("YOLOv8n trained on the India Driving Dataset (IDD) for non-commercial research.\nidd.insaan.iiit.ac.in", color = c.hudDim)
+                    Text("Detector: YOLOv9-t (LibreYOLO, MIT licence), trained on photos from:\n" +
+                        "• Indian Road Driving Dataset, ThirdEye Labs (CC BY 4.0)\n" +
+                        "• UVH-26, AIM @ IISc (CC BY 4.0)\n" +
+                        "• COCO 2017 and Open Images (labels CC BY 4.0; photos by their authors, CC BY and similar)\n" +
+                        "Photos were resized and some labels were made by models. Full credits: training/open_road_v1 at github.com/sushant-mishra-dtu/ADAS", color = c.hudDim)
                 }
             },
             confirmButton = { TextButton(onClick = { about = false }) { Text("Done") } }

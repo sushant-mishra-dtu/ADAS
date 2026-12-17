@@ -170,7 +170,8 @@ def copy_to_assets(tflite_path: Path) -> None:
     dest = assets_dir / "yolov8n.tflite"
     shutil.copy2(tflite_path, dest)
     print(f"\n✅  Model copied to: {dest.resolve()}")
-    print("   You can now build and run the Android app.")
+    print("   The app uses adas_v2_int8.tflite. To use this model instead, change")
+    print("   BUNDLED_MODEL_FILENAME in InferenceEngine.kt and rebuild.")
 
 
 def main() -> None:

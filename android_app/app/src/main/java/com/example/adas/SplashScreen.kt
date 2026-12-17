@@ -166,7 +166,7 @@ fun SplashScreen(onComplete: () -> Unit) {
             )
 
             Text(
-                text = "YOLOv8n · TFLite · India Roads · v1.0",
+                text = "YOLOv9-t · TFLite · India Roads · v1.0",
                 fontFamily = HudFontFamily,
                 fontSize = 10.sp,
                 color = colors.hudDim,

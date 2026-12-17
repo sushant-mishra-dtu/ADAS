@@ -431,7 +431,7 @@ internal fun applyNmsRaw(
 
 /**
  * Resolves the pre-interpreter quantization hint from manifest `format` or bundled status.
- * Bundled `yolov8n.tflite` is INT8 quantized with FLOAT32 I/O tensors, so it returns `true`.
+ * Bundled `adas_v2_int8.tflite` is INT8 quantized with FLOAT32 I/O tensors, so it returns `true`.
  */
 internal fun formatQuantizedHint(format: String?, isBundled: Boolean): Boolean? {
     if (isBundled) return true
@@ -453,7 +453,7 @@ internal fun resolveQuantizedFlag(
 ): Boolean = ioTensorQuantized || (formatQuantizedHint(format, isBundled) == true)
 
 /**
- * On-device YOLOv8 inference using TensorFlow Lite / LiteRT.
+ * On-device YOLO inference using TensorFlow Lite / LiteRT.
  *
  * Supports dynamically provisioned models in `filesDir/models/` (verified via
  * `active.json` SHA-256, optional `labels.txt`, and optional `thresholds.json`),
@@ -476,9 +476,10 @@ class InferenceEngine @JvmOverloads constructor(
 
     companion object {
         private const val TAG = "InferenceEngine"
-        private const val BUNDLED_MODEL_FILENAME = "yolov8n.tflite"
+        private const val BUNDLED_MODEL_FILENAME = "adas_v2_int8.tflite"
         private const val BUNDLED_LABELS_FILENAME = "idd_labels.txt"
-        const val DEFAULT_CONFIDENCE_THRESHOLD = 0.40f
+        /** Chosen for the bundled v2 model; see "Choosing the confidence limit" in training/README.md. */
+        const val DEFAULT_CONFIDENCE_THRESHOLD = 0.30f
         const val DEFAULT_LOW_CONFIDENCE_FLOOR = 0.15f
         internal const val DEFAULT_INPUT_SIZE = 320
         internal const val DEFAULT_IOU_THRESHOLD = 0.45f

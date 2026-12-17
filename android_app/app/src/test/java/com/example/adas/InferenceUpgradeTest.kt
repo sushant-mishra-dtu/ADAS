@@ -407,7 +407,7 @@ class InferenceUpgradeTest {
 
     @Test
     fun `formatQuantizedHint and resolveQuantizedFlag handle bundled int8 and external fp16 fp32 models`() {
-        // Bundled yolov8n.tflite has INT8 weights with FLOAT32 I/O tensors.
+        // Bundled adas_v2_int8.tflite has INT8 weights with FLOAT32 I/O tensors.
         assertEquals(true, formatQuantizedHint(format = null, isBundled = true))
         assertTrue(resolveQuantizedFlag(format = null, isBundled = true, ioTensorQuantized = false))
 

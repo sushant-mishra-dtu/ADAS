@@ -1,0 +1,146 @@
+{
+  "sources": [
+    "all usable commercially with credit:",
+    "    dashcam     Indian Road Driving Dataset, ThirdEye Labs (CC BY 4.0). Delhi NCR dashcam frames.",
+    "                Only the IMAGES are used. Its labels came from a detector of unknown origin whose",
+    "                class names match IDD's, so they are never read.",
+    "    uvh         UVH-26, AIM @ IISc (CC BY 4.0). Bengaluru traffic cameras, vehicles labelled by people.",
+    "    coco        COCO 2017 (labels CC BY 4.0), only photos whose own licence allows commercial use.",
+    "    openimages  Open Images (labels CC BY 4.0, photos CC BY 2.0), for signs, lights and cattle.",
+    "",
+    "Objects that a source does not label are filled in by two models, neither trained on IDD:",
+    "    IISc RT-DETRv2-X trained on UVH-26 (Apache-2.0)   vehicles in the dashcam frames, with auto-rickshaws",
+    "    LibreYOLO9c trained on COCO (MIT)                 people, animals, traffic lights, bikes, cars",
+    "Without this step the detector would learn that, say, the people in UVH-26 are background.",
+    "",
+    "Known gaps: traffic signs are labelled only in COCO (stop signs) and Open Images, and",
+    "vehicle_fallback only in UVH-26, so expect the model to be weak on both."
+  ],
+  "pinned": {
+    "dashcam": "https://huggingface.co/datasets/addu1209/indian-road-dataset/resolve/dc4c9e0428cdd441b61ee79fdf3274da160805bf",
+    "uvh": "https://huggingface.co/datasets/iisc-aim/UVH-26/resolve/59f82c57821e8a54dc40bc1f42e83909dbad0b70"
+  },
+  "label_models": [
+    [
+      "https://huggingface.co/iisc-aim/UVH-26/resolve/4a22412775adb6f97f22735647afee976b4638a0/weights/RT-DETRv2-X/UVH-26-MV-RT-DETRv2-X.pth",
+      "c61d628b65b7d5a4488ba471e780fb90d0c6b737fefeee459c4092463b7a165b"
+    ],
+    [
+      "https://huggingface.co/LibreYOLO/LibreYOLO9c/resolve/3f2ef063233ff203f9821a754d51dc4772315b8e/LibreYOLO9c.pt",
+      "567197cb51e967a09aab8efc9955f937bec693135896c321d373c93c751a4552"
+    ]
+  ],
+  "seed": 0,
+  "counts": {
+    "train/dashcam": {
+      "car": 37971,
+      "images": 11972,
+      "person": 8953,
+      "rider": 8560,
+      "bicycle": 1086,
+      "motorcycle": 13577,
+      "autorickshaw": 5198,
+      "animal": 161,
+      "truck": 4935,
+      "bus": 1381,
+      "traffic_light": 1021,
+      "traffic_sign": 126
+    },
+    "valid/dashcam": {
+      "autorickshaw": 444,
+      "images": 800,
+      "car": 2479,
+      "motorcycle": 1011,
+      "truck": 360,
+      "rider": 623,
+      "person": 515,
+      "bus": 122,
+      "bicycle": 52,
+      "traffic_light": 94,
+      "animal": 11,
+      "traffic_sign": 2
+    },
+    "train/uvh": {
+      "car": 12097,
+      "person": 16362,
+      "rider": 14546,
+      "motorcycle": 27228,
+      "bicycle": 1645,
+      "images": 5000,
+      "autorickshaw": 9794,
+      "truck": 5103,
+      "bus": 1996,
+      "vehicle_fallback": 160,
+      "animal": 180,
+      "traffic_light": 169,
+      "traffic_sign": 18
+    },
+    "valid/uvh": {
+      "autorickshaw": 1220,
+      "motorcycle": 3486,
+      "bicycle": 198,
+      "images": 600,
+      "car": 1419,
+      "rider": 1898,
+      "person": 2222,
+      "truck": 589,
+      "bus": 240,
+      "traffic_light": 15,
+      "vehicle_fallback": 14,
+      "animal": 26,
+      "traffic_sign": 1
+    },
+    "train/coco": {
+      "person": 14596,
+      "motorcycle": 1788,
+      "images": 6000,
+      "car": 8902,
+      "animal": 6008,
+      "truck": 2247,
+      "traffic_sign": 414,
+      "rider": 1541,
+      "traffic_light": 2344,
+      "bus": 1333,
+      "bicycle": 1366
+    },
+    "valid/coco": {
+      "truck": 114,
+      "person": 716,
+      "animal": 261,
+      "images": 300,
+      "car": 460,
+      "bus": 80,
+      "traffic_light": 149,
+      "bicycle": 67,
+      "traffic_sign": 13,
+      "rider": 43,
+      "motorcycle": 68
+    },
+    "train/openimages": {
+      "person": 6654,
+      "traffic_sign": 3963,
+      "images": 4500,
+      "car": 6250,
+      "truck": 563,
+      "traffic_light": 4919,
+      "animal": 5531,
+      "bus": 246,
+      "rider": 369,
+      "motorcycle": 226,
+      "bicycle": 428
+    },
+    "valid/openimages": {
+      "traffic_sign": 58,
+      "images": 266,
+      "car": 104,
+      "person": 411,
+      "bicycle": 13,
+      "traffic_light": 92,
+      "bus": 3,
+      "motorcycle": 14,
+      "truck": 9,
+      "rider": 15,
+      "animal": 622
+    }
+  }
+}

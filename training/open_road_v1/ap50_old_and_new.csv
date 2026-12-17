@@ -1,0 +1,61 @@
+photos,class,boxes,yolov8n.tflite,adas_v2_int8.tflite
+all photos,person,3864,0.21,0.402
+all photos,rider,2579,0.223,0.446
+all photos,car,4462,0.507,0.734
+all photos,truck,1072,0.201,0.547
+all photos,bus,445,0.19,0.585
+all photos,motorcycle,4579,0.225,0.503
+all photos,bicycle,330,0.055,0.235
+all photos,autorickshaw,1664,0.328,0.667
+all photos,animal,920,0.171,0.624
+all photos,traffic_sign,74,0.018,0.541
+all photos,traffic_light,350,0.024,0.331
+all photos,vehicle_fallback,14,0.004,0.0
+all photos,mean,20353,0.18,0.468
+coco,person,716,0.309,0.507
+coco,rider,43,0.359,0.549
+coco,car,460,0.332,0.455
+coco,truck,114,0.113,0.312
+coco,bus,80,0.215,0.53
+coco,motorcycle,68,0.124,0.556
+coco,bicycle,67,0.07,0.274
+coco,animal,261,0.209,0.646
+coco,traffic_sign,13,0.081,0.703
+coco,traffic_light,149,0.022,0.265
+coco,mean,1971,0.183,0.48
+dash,person,515,0.239,0.29
+dash,rider,623,0.451,0.525
+dash,car,2479,0.595,0.754
+dash,truck,360,0.312,0.54
+dash,bus,122,0.442,0.597
+dash,motorcycle,1011,0.336,0.464
+dash,bicycle,52,0.098,0.147
+dash,autorickshaw,444,0.406,0.532
+dash,animal,11,0.203,0.385
+dash,traffic_sign,2,0.0,0.0
+dash,traffic_light,94,0.028,0.26
+dash,mean,5713,0.283,0.409
+oi,person,411,0.178,0.441
+oi,rider,15,0.368,0.156
+oi,car,104,0.436,0.473
+oi,truck,9,0.0,0.144
+oi,bus,3,0.366,0.916
+oi,motorcycle,14,0.258,0.119
+oi,bicycle,13,0.04,0.343
+oi,animal,622,0.176,0.644
+oi,traffic_sign,58,0.07,0.572
+oi,traffic_light,92,0.04,0.558
+oi,mean,1341,0.193,0.436
+uvh,person,2222,0.193,0.386
+uvh,rider,1898,0.143,0.422
+uvh,car,1419,0.435,0.806
+uvh,truck,589,0.165,0.604
+uvh,bus,240,0.052,0.6
+uvh,motorcycle,3486,0.201,0.515
+uvh,bicycle,198,0.048,0.256
+uvh,autorickshaw,1220,0.313,0.719
+uvh,animal,26,0.025,0.119
+uvh,traffic_sign,1,0.003,0.0
+uvh,traffic_light,15,0.0,0.0
+uvh,vehicle_fallback,14,0.007,0.0
+uvh,mean,11328,0.132,0.369

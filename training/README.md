@@ -103,6 +103,9 @@ python check_tflite_scale.py     # confirm cx/cy/w/h still print in ~[0,1]
 `android_app/app/src/main/assets/yolov8n.tflite`. **Never re-introduce a
 `/INPUT_SIZE` divide in `parseOutput()`** — the export stays normalized to [0,1].
 
+To use an IDD model again, point `BUNDLED_MODEL_FILENAME` in `InferenceEngine.kt` at it, set the
+confidence limit back to 0.40, and restore the IDD credit in the app.
+
 ## 5. Wire the new model into the app  ⚠️ REQUIRED
 
 The retrained model has **12 classes, not 80**, so the app's hardcoded shapes and
@@ -174,10 +177,65 @@ work on any other interruptible machine:
 
 The last step runs [export_libreyolo.py](export_libreyolo.py), which writes `adas_v2_int8.tflite`
 and `labels.txt`. The file has the input, output and class order the app already reads, so it can
-replace `yolov8n.tflite` in the app's assets without a code change.
+replace the bundled `adas_v2_int8.tflite` in the app's assets without a code change. Read
+"Choosing the confidence limit" below before shipping one.
 
 Training pads photos in the centre, as the app does. LibreYOLO pads at the bottom and right by
 default, so `train_v2.py` sets this and the export refuses a checkpoint trained without it.
+
+## Result: the model in the app since 18 December 2026
+
+`open_road_v1` is YOLOv9-t trained for 40 rounds on 27,472 photos (2 h 23 min on a Colab L4). Its credits,
+sources, provenance and scores are in [open_road_v1](open_road_v1).
+
+Both INT8 files were scored with [compare_app_models.py](compare_app_models.py) on the same 1,966 photos,
+none of which were used for training (AP at IoU 0.5, 1 is perfect):
+
+| Class | Old (YOLOv8n, IDD) | New (v2) | | Photos | Old | New |
+|---|---|---|---|---|---|---|
+| car | 0.507 | 0.734 | | Delhi dashcam (800) | 0.283 | 0.409 |
+| autorickshaw | 0.328 | 0.667 | | Bengaluru cameras (600) | 0.132 | 0.369 |
+| animal | 0.171 | 0.624 | | COCO (300) | 0.183 | 0.480 |
+| bus | 0.190 | 0.585 | | Open Images (266) | 0.193 | 0.436 |
+| truck | 0.201 | 0.547 | | **All** | **0.180** | **0.468** |
+| traffic_sign | 0.018 | 0.541 | | | | |
+| motorcycle | 0.225 | 0.503 | | | | |
+| rider | 0.223 | 0.446 | | | | |
+| person | 0.210 | 0.402 | | | | |
+| traffic_light | 0.024 | 0.331 | | | | |
+| bicycle | 0.055 | 0.235 | | | | |
+
+Read these numbers with care:
+
+- **The comparison favours the new model.** It learned from the same sources these photos come from; the
+  old one did not. The dashcam labels were also drawn by the models that labelled its training photos.
+- The fairest rows are the vehicles on the Bengaluru photos, whose boxes were drawn by people: car 0.435
+  to 0.806, autorickshaw 0.313 to 0.719, bus 0.052 to 0.600, truck 0.165 to 0.604. They are still the
+  same kind of camera the new model trained on. No Indian dashcam photos labelled by people were tested.
+- **E-rickshaws are often missed** by both models, and the new one called one a truck. This was seen in the photos; the labels mostly lack
+  them too, so the scores do not show it.
+- `vehicle_fallback` scores 0, and distant or night-time two-wheelers are often missed.
+
+On a Galaxy A55 the app's engine takes 23 ms per photo, against 18 ms for the old model.
+
+### Choosing the confidence limit
+
+The app shows detections above `InferenceEngine.DEFAULT_CONFIDENCE_THRESHOLD`. The old model never scored above
+0.50, so its limit of 0.40 does not suit the new one. On the same 1,966 photos:
+
+| Model and limit | Objects found | Found, box over 1% of the photo | Wrong detections |
+|---|---|---|---|
+| Old at 0.40 | 22% | 38% | 23% |
+| Old at 0.30 | 24% | 40% | 29% |
+| New at 0.40 | 35% | 65% | 10% |
+| **New at 0.30, in the app** | **41%** | **71%** | **15%** |
+| New at 0.20 | 47% | 75% | 22% |
+
+0.30 finds more and is wrong less often than the old model at 0.40. It was chosen on these photos, so expect slightly worse
+elsewhere. Detections between 0.15 and the limit only keep an existing track alive.
+
+A phone that has downloaded a model into `filesDir/models` keeps using that one, not the bundled file. An old
+model served that way needs a `thresholds.json` with 0.40 for its classes.
 
 ## Lighter models timed on the phone
 
@@ -189,7 +247,7 @@ quantized to INT8. Times are the median of 40 runs of the model alone, without p
 |---|---|---|---|---|
 | YOLOX-Nano | Apache-2.0 | 10 ms | 28 ms | 25.8 (416) |
 | PicoDet-S | Apache-2.0 | 13 ms | 25 ms | 27.1 (320) |
-| YOLOv8n, in the app now | AGPL-3.0 | 17 ms | not timed | 37.3 (640) |
+| YOLOv8n, in the app until 18 December | AGPL-3.0 | 17 ms | not timed | 37.3 (640) |
 | PicoDet-M | Apache-2.0 | 21 ms | 47 ms | 30.9 (320) |
 | YOLOv9-t (MIT version) | MIT | 27 ms | 58 ms | 38.3 (640) |
 | PicoDet-L | Apache-2.0 | 28 ms | 70 ms | 32.9 (320) |
