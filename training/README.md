@@ -138,8 +138,31 @@ The steps above train the research model on IDD. The commercial-track v2 model i
 (MIT licence), trained by `train_v2.py --arch libreyolo`, and must never see IDD data or weights.
 
 [train_v2_colab.ipynb](train_v2_colab.ipynb) runs it on a Colab GPU: in Colab choose
-**File > Open notebook > Upload**, pick an L4 GPU, and run all cells. With `SMOKE_TEST`
-on it uses a generated dataset, so the whole chain can be checked before real data exists.
+**File > Open notebook > Upload**, pick an L4 GPU, and run all cells. Set `DATASET` to
+"smoke test" to check the whole chain with a generated dataset first.
+
+## Open road photos: the default v2 dataset
+
+[prepare_v2_data.py](prepare_v2_data.py) builds it from public sources that allow commercial use
+with credit. It contains no IDD images, labels or weights.
+
+| Source | Up to | Licence | Who drew the boxes |
+|---|---|---|---|
+| Delhi NCR dashcam frames, ThirdEye Labs | 12,000 | CC BY 4.0 | two models (see below) |
+| UVH-26, Bengaluru traffic cameras, IISc | 5,000 | CC BY 4.0 | people for vehicles, a model for the rest |
+| COCO 2017, only photos whose licence allows commercial use | 6,000 | CC BY 4.0 labels | people |
+| Open Images, for signs, lights and cattle | 4,500 | CC BY 4.0 labels, CC BY 2.0 photos | people, gaps filled by a model |
+
+- **The dashcam dataset's own labels are not used.** They were made by a detector of unknown origin
+  whose class names match IDD's. IISc's RT-DETRv2-X (Apache-2.0) and LibreYOLO9c (MIT) label the
+  frames instead. That makes the score on dashcam frames a measure of agreement with those two
+  models, not of true accuracy. The vehicle scores on UVH-26 and all scores on COCO are against
+  boxes drawn by people.
+- **Weak classes to expect:** `traffic_sign` (unlabelled in the Indian sources) and
+  `vehicle_fallback` (very few examples).
+- **Credit is required.** The build writes `ATTRIBUTION.csv` and `sources.json`; keep both with the model.
+- The dashcam frames come from a public copy of the original dataset. Its image files have the same
+  SHA-256 as the original's, which asks for a free sign-in.
 
 Colab deletes its disk when a session ends, so the notebook passes two options that also
 work on any other interruptible machine:
