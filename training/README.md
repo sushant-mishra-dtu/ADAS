@@ -190,8 +190,9 @@ stock weights. "INT8" has INT8 convolutions and float box decoding, as `export_l
 | YOLOv8n | 28.5 | 25.6 | 31.8 | 28.4 |
 | RTMDet-tiny | 29.3 | 14.2 | 31.3 | 16.7 |
 
-Road users are person, bicycle, car, motorcycle, bus and truck. At 640 px the same script gave
-YOLOv9-t 38.3 and YOLOv8n 37.3, equal to their published scores.
+Road users are person, bicycle, car, motorcycle, bus and truck. To check the
+script, the same models were scored at 640 px: YOLOv9-t 38.3 and YOLOv8n 37.3 equal their published
+scores, while PicoDet-L 40.6 and RTMDet-tiny 40.1 are 0.3 and 1.0 below theirs.
 
 The phone times above are for models converted entirely to INT8. The version with float decoding has
 not been timed or run in the app yet. None of this measures accuracy on Indian roads.
