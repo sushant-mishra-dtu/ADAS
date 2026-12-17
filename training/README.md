@@ -151,4 +151,29 @@ work on any other interruptible machine:
 
 The last step exports a `.tflite` through RF-DETR's `litert` route (its `tflite` route crashes on
 this model) and compares it with the original. The app cannot load RF-DETR output yet, and the
-model needs about ten times the computation of YOLOv8n at 320 px, so measure it on the phone early.
+model is too slow for live detection on the phone: about 610 ms per image on a Galaxy A55, against
+17 ms for YOLOv8n (17 December 2026, LiteRT 1.4.2, XNNPACK on one core).
+
+## Lighter models timed on the phone
+
+Same phone, runtime and settings, 17 December 2026. Each candidate was built with LibreYOLO 1.8.0
+using random weights, 12 classes and a 320 px input, then converted with `litert-torch` 0.11.1 and
+quantized to INT8. Times are the median of 40 runs of the model alone, without preprocessing or NMS.
+
+| Model | Licence | INT8 | FP32 | Published COCO AP (input size) |
+|---|---|---|---|---|
+| YOLOX-Nano | Apache-2.0 | 10 ms | 28 ms | 25.8 (416) |
+| PicoDet-S | Apache-2.0 | 13 ms | 25 ms | 27.1 (320) |
+| YOLOv8n, in the app now | AGPL-3.0 | 17 ms | not timed | 37.3 (640) |
+| PicoDet-M | Apache-2.0 | 21 ms | 47 ms | 30.9 (320) |
+| YOLOv9-t (MIT version) | MIT | 27 ms | 58 ms | 38.3 (640) |
+| PicoDet-L | Apache-2.0 | 28 ms | 70 ms | 32.9 (320) |
+| YOLOX-Tiny | Apache-2.0 | 29 ms | 107 ms | 32.8 (416) |
+| RTMDet-tiny | Apache-2.0 | 32 ms | 114 ms | 41.1 (640) |
+| D-FINE-N | Apache-2.0 | 354 ms | 371 ms | 42.8 (640) |
+
+AP values measured at different input sizes cannot be compared. Accuracy at 320 px and the accuracy
+lost to INT8 have not been measured. DEIMv2 was left out because its licence forbids commercial use.
+
+YOLOv9-t's output has the shape the app already reads, `[1,16,2100]`, but its boxes are corners in
+pixels. The app expects centre and size in [0,1], so convert them at export.
