@@ -123,6 +123,120 @@ class TrainingTest(unittest.TestCase):
             self.assertEqual(metadata["jev_role"], "curator-only")
             self.assertEqual(metadata["status"], "planned")
 
+    def run_libreyolo(self, root, *extra, train=None, download=None):
+        data = root / "partner.yaml"
+        if not data.exists():
+            data.write_text("train: train/images\nval: valid/images\n", encoding="utf-8")
+        model = Mock()
+        model.return_value.train.side_effect = train
+        modules = {"libreyolo": SimpleNamespace(LibreYOLO=model),
+                   "libreyolo.utils.download": SimpleNamespace(download_url_to_path=download)}
+        stock = train_v2.ARCHITECTURES["libreyolo"]["stock_weights"]
+        digest = hashlib.sha256(b"stock").hexdigest()
+        argv = ["train_v2.py", "--arch", "libreyolo", "--data", str(data), "--data-license", "partner",
+                "--output-dir", str(root / "run"), *extra]
+        with patch.object(sys, "argv", argv), patch.dict(sys.modules, modules), \
+                patch.dict(stock, {name: (license, digest) for name, (license, _) in stock.items()}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            train_v2.main()
+        return model
+
+    def test_libreyolo_trains_like_the_app_sees_and_records_the_licence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights = root / "LibreYOLO9t.pt"
+            weights.write_bytes(b"stock")
+            model = self.run_libreyolo(root, "--weights", str(weights), "--epochs", "30", "--batch", "4",
+                                       "--device", "cpu", "--patience", "5", "--mosaic", "0.6", "--mixup", "0")
+            model.assert_called_once_with(str(weights), device="cpu")
+            model.return_value.train.assert_called_once_with(
+                data=str(root / "partner.yaml"), imgsz=320, epochs=30, batch=4, patience=5, device="cpu",
+                project=str(root), name="run", exist_ok=True, resume=False, letterbox_pad="center",
+                mosaic_prob=0.6, mixup_prob=0.0,
+            )
+            record = json.loads((root / "run" / "provenance.json").read_text())
+            self.assertEqual(record["framework_license"], "MIT")
+            self.assertEqual(record["base_weights_license"], "MIT")
+            self.assertEqual(record["base_weights_sha256"], hashlib.sha256(b"stock").hexdigest())
+            self.assertTrue(record["commercially_clean"])
+
+    def test_libreyolo_download_interrupt_and_resume(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            root = Path(directory)
+            run = root / "run"
+            last = run / "weights" / "last.pt"
+            manifest = run / "provenance.json"
+
+            def download(url, path):
+                self.assertEqual(url, "https://huggingface.co/LibreYOLO/LibreYOLO9t/resolve/main/LibreYOLO9t.pt")
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"stock")
+
+            def interrupted(**options):
+                self.assertFalse(options["resume"])
+                last.parent.mkdir()
+                last.write_bytes(b"epoch 1")
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_libreyolo(root, "--resume", train=interrupted, download=download)
+            record = json.loads(manifest.read_text())
+            self.assertEqual(record["status"], "training")
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root)
+            self.run_libreyolo(root, "--resume", "--check-only")
+            self.assertEqual(json.loads(manifest.read_text()), record)
+            manifest.unlink()
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--resume")
+            manifest.write_text(json.dumps({**record, "base_weights_sha256": "unknown"}))
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--resume")
+            manifest.write_text(json.dumps(record))
+            with patch.object(train_v2, "_trained_epochs", return_value=12):
+                self.run_libreyolo(root, "--resume", "--epochs", "12").return_value.train.assert_not_called()
+            with patch.object(train_v2, "_trained_epochs", return_value=1):
+                model = self.run_libreyolo(root, "--resume", "--epochs", "12")
+            model.assert_called_once_with(str(last), device="cpu")
+            options = model.return_value.train.call_args.kwargs
+            self.assertTrue(options["resume"])
+            self.assertEqual(options["epochs"], 12)
+            self.assertEqual(json.loads(manifest.read_text())["status"], "complete")
+            last.rename(last.with_name("best.pt"))
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--resume")
+
+    def test_libreyolo_rejects_unverified_weights_and_disallowed_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights = root / "LibreYOLO9t.pt"
+
+            def corrupt(url, path):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"tampered")
+
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--weights", str(weights), download=corrupt)
+            weights.write_bytes(b"tampered")
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--weights", str(weights), "--check-only")
+            weights.write_bytes(b"stock")
+            (root / "idd.yaml").write_text("train: train/images\n")
+            for flags in (("--weights", str(root / "idd" / weights.name)), ("--data", str(root / "idd.yaml")),
+                          ("--data-license", "idd"), ("--copy-paste", "0.5"), ("--class-balance", "0.3"),
+                          ("--imgsz", "640")):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                    self.run_libreyolo(root, "--weights", str(weights), "--check-only", *flags)
+            (root / "partner.yaml").write_text("train: /data/india-driving/train\n")
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--weights", str(weights), "--check-only")
+            (root / "partner.yaml").write_text("train: train\nannotations: {train: train/_annotations.coco.json}\n")
+            (root / "train").mkdir()
+            (root / "train" / "_annotations.coco.json").write_text('{"images": [{"file_name": "IDD_0001.jpg"}]}')
+            with self.assertRaises(SystemExit):
+                self.run_libreyolo(root, "--weights", str(weights), "--check-only")
+            self.assertFalse((root / "run" / "provenance.json").exists())
+
     def run_rfdetr(self, root, *extra, train=None):
         """Run the real CLI against a mocked RF-DETR and return the mocked model class."""
         data = Path(root) / "coco"

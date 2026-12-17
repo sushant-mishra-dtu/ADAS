@@ -76,7 +76,7 @@ ingestion/server.py  ──▶  triage/jev_triage.py (TypeSafe Jev: noul/choice/
                                       ▼
                     Local Apache-2.0 teacher (RF-DETR-Large) + human spot-check
                                       ▼
-                    training/train_v2.py (--arch rfdetr) → TFLite + thresholds.json
+                    training/train_v2.py (--arch libreyolo) → TFLite + thresholds.json
                                       ▼
                     ingestion/server.py (GET /models/latest) ──▶ Phone OTA update
 ```

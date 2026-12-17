@@ -199,5 +199,5 @@ Bench, unit, device-benchmark, and live `adb reverse` OTA/triage/scene-graph int
    - Add license-plate detection/blur alongside `FaceBlurrer` in `privacy/`.
    - Upgrade `EventRecorder.writeClip` (`rec/`) from JPEG frame sequences to MP4 muxing.
 3. **LiteRT-LM Gemma 3n narration (`narrate/`):** Wire the LiteRT-LM Kotlin binding and on-demand ~1.5 GB `.litertlm` INT4 download behind the existing `EventNarrator` prompt/context pipeline.
-4. **Commercial v2 non-IDD dataset + RF-DETR parser:** Train a commercially clean v2 model on partner/non-IDD data (`training/train_v2.py --arch rfdetr`, preserving all 3 license firewall gates) and implement the DETR-style `[boxes, logits]` output parser in `InferenceEngine`.
+4. **Commercial v2 non-IDD dataset:** Train a commercially clean YOLOv9-t on partner/non-IDD data (`training/train_v2.py --arch libreyolo`, preserving all 3 license firewall gates) and convert it with `training/export_libreyolo.py`. The file has the output the app already reads, so no new parser is needed. RF-DETR Nano was dropped because it took about 610 ms per image on the Galaxy A55.
 5. **Real ELM327 BLE dongle hardware test (`obd/`):** Verify live multi-PID polling (`010D`, `010C`, `0105`, `0111`) against a physical OBD-II adapter in a vehicle.

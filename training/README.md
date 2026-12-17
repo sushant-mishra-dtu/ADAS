@@ -134,8 +134,8 @@ hazards (autorickshaws, animals, two-wheeler swarms) than stock COCO.
 
 # v2 detector on Google Colab
 
-The steps above train the research model on IDD. The commercial-track v2 model uses
-`train_v2.py` with RF-DETR Nano instead, and must never see IDD data or weights.
+The steps above train the research model on IDD. The commercial-track v2 model is YOLOv9-t
+(MIT licence), trained by `train_v2.py --arch libreyolo`, and must never see IDD data or weights.
 
 [train_v2_colab.ipynb](train_v2_colab.ipynb) runs it on a Colab GPU: in Colab choose
 **File > Open notebook > Upload**, pick an L4 GPU, and run all cells. With `SMOKE_TEST`
@@ -145,14 +145,16 @@ Colab deletes its disk when a session ends, so the notebook passes two options t
 work on any other interruptible machine:
 
 - `--output-dir` puts checkpoints on storage that survives, such as mounted Google Drive.
-- `--resume` continues from `last.ckpt` there, or starts fresh if there is none. It only
+- `--resume` continues from `weights/last.pt` there, or starts fresh if there is none. It only
   accepts a checkpoint whose `provenance.json` matches the run, so an IDD-derived
   checkpoint cannot be slipped in. Without it, existing progress is never overwritten.
 
-The last step exports a `.tflite` through RF-DETR's `litert` route (its `tflite` route crashes on
-this model) and compares it with the original. The app cannot load RF-DETR output yet, and the
-model is too slow for live detection on the phone: about 610 ms per image on a Galaxy A55, against
-17 ms for YOLOv8n (17 December 2026, LiteRT 1.4.2, XNNPACK on one core).
+The last step runs [export_libreyolo.py](export_libreyolo.py), which writes `adas_v2_int8.tflite`
+and `labels.txt`. The file has the input, output and class order the app already reads, so it can
+replace `yolov8n.tflite` in the app's assets without a code change.
+
+Training pads photos in the centre, as the app does. LibreYOLO pads at the bottom and right by
+default, so `train_v2.py` sets this and the export refuses a checkpoint trained without it.
 
 ## Lighter models timed on the phone
 
@@ -172,8 +174,28 @@ quantized to INT8. Times are the median of 40 runs of the model alone, without p
 | RTMDet-tiny | Apache-2.0 | 32 ms | 114 ms | 41.1 (640) |
 | D-FINE-N | Apache-2.0 | 354 ms | 371 ms | 42.8 (640) |
 
-AP values measured at different input sizes cannot be compared. Accuracy at 320 px and the accuracy
-lost to INT8 have not been measured. DEIMv2 was left out because its licence forbids commercial use.
+AP values measured at different input sizes cannot be compared. DEIMv2 was left out because its
+licence forbids commercial use. `--arch rfdetr` still works, but RF-DETR Nano took about 610 ms per
+image on this phone, so it is not a model for live use there.
 
-YOLOv9-t's output has the shape the app already reads, `[1,16,2100]`, but its boxes are corners in
-pixels. The app expects centre and size in [0,1], so convert them at export.
+## Why YOLOv9-t
+
+The models in reach were then scored at the app's 320 px on 4,900 COCO val2017 photos, with the
+stock weights. "INT8" has INT8 convolutions and float box decoding, as `export_libreyolo.py` makes it.
+
+| Model | AP, FP32 | AP, INT8 | Road users, FP32 | Road users, INT8 |
+|---|---|---|---|---|
+| YOLOv9-t | 29.0 | 25.5 | 31.8 | 28.6 |
+| PicoDet-L | 27.1 | 26.3 | 30.3 | 30.2 |
+| YOLOv8n | 28.5 | 25.6 | 31.8 | 28.4 |
+| RTMDet-tiny | 29.3 | 14.2 | 31.3 | 16.7 |
+
+Road users are person, bicycle, car, motorcycle, bus and truck. At 640 px the same script gave
+YOLOv9-t 38.3 and YOLOv8n 37.3, equal to their published scores.
+
+The phone times above are for models converted entirely to INT8. The version with float decoding has
+not been timed or run in the app yet. None of this measures accuracy on Indian roads.
+
+YOLOv9-t is as accurate as YOLOv8n without the AGPL licence, and fits the app as it is. PicoDet-L is
+slightly better in INT8, but it stretches photos to a square where the app pads them, so the app and
+the export would both have to change. It is the one to try next if YOLOv9-t is not accurate enough.

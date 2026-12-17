@@ -18,7 +18,7 @@ LICENSE / TOS FIREWALL (enforced in code):
   commercial dense bounding-box ground-truth labeler. Calling `box` / `bbox` /
   `detect` primitives is rejected with `FirewallViolationError`. Curated frames
   go to a local Apache-2.0 teacher (`RF-DETR-Large`) + human spot-check ->
-  COCO dataset -> `training/train_v2.py --arch rfdetr`.
+  COCO dataset -> `training/train_v2.py --arch libreyolo`.
 """
 import argparse
 import base64
@@ -50,7 +50,7 @@ FIREWALL_PROVENANCE = {
     "box_labels_disallowed": True,
     "teacher_pipeline": (
         "local Apache-2.0 RF-DETR-Large + human spot-check -> "
-        "training/train_v2.py --arch rfdetr"
+        "training/train_v2.py --arch libreyolo"
     ),
 }
 

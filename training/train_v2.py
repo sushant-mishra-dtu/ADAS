@@ -20,13 +20,17 @@ they own outright. This script enforces three rules:
            it is now a gate. Choosing --arch yolov8 requires passing
            --accept-agpl to state on the record that the licence is procured.
 
-The clean path is --arch rfdetr. RF-DETR is Apache-2.0 (weights and code), so a
-v2 trained that way clears BOTH halves of the firewall at once — no IDD lineage
-and no AGPL obligation — and it is also the stronger choice on the merits, since
-its domain-transfer behaviour is what a partner-data retrain depends on.
+The clean paths are --arch libreyolo (YOLOv9-t, MIT) and --arch rfdetr (Apache-2.0).
+Code and weights are permissive, so a v2 trained either way clears BOTH halves of the
+firewall at once: no IDD lineage and no AGPL obligation. Use libreyolo for the model
+that runs on the phone; RF-DETR Nano is too slow there (see README.md).
 
 Usage:
-    # Recommended: permissive detector, commercially clean end to end.
+    # Recommended for the phone: YOLOv9-t through LibreYOLO (MIT).
+    python train_v2.py --arch libreyolo --data /path/to/data.yaml --data-license partner \
+        --output-dir runs/road --resume
+
+    # Permissive and commercially clean, but too slow for live use on the phone.
     python train_v2.py --arch rfdetr --weights rf-detr-nano.pth \
         --data /path/to/partner_data.yaml --data-license partner --epochs 100
 
@@ -79,12 +83,24 @@ RFDETR_NANO_MD5 = "fb6504cce7fbdc783f7a46991f07639f"
 AUGMENTATION_OPTIONS = ("copy_paste", "mosaic", "mixup", "class_balance")
 # RF-DETR rewrites this full checkpoint (weights, optimizer, schedule) every epoch.
 RFDETR_LAST_CHECKPOINT = "last.ckpt"
+LIBREYOLO_LAST_CHECKPOINT = "weights/last.pt"
 
 # Supported detector architectures and their licensing posture.
 #
 # "permissive" architectures need no extra paperwork to ship commercially;
 # "copyleft" ones do, and are gated behind --accept-agpl.
 ARCHITECTURES = {
+    "libreyolo": {
+        "framework": "LibreYOLO",
+        "license": "MIT",
+        "permissive": True,
+        # License and SHA-256 from the Hugging Face LibreYOLO/LibreYOLO9t repo. Only add a
+        # model that export_libreyolo.py can convert; see "Lighter models" in README.md.
+        "stock_weights": {
+            "LibreYOLO9t.pt": ("MIT", "b4d7e93f9e0393830fb42e6135c0e3464b2673b05e5ecf4b7f2374ec18e39eb2"),
+        },
+        "default_weights": "LibreYOLO9t.pt",
+    },
     "yolov8": {
         "framework": "Ultralytics YOLOv8",
         "license": "AGPL-3.0",
@@ -117,7 +133,9 @@ def die(msg: str) -> None:
 
 def check_weights(weights: str, arch: str = "yolov8") -> None:
     """RULE 1: start from stock weights only, for the chosen architecture."""
-    base = os.path.basename(weights).lower()
+    base = os.path.basename(weights)
+    if arch != "libreyolo":
+        base = base.lower()
     if any(m in weights.lower() or m in os.path.realpath(weights).lower() for m in IDD_MARKERS):
         die(f"Weights '{weights}' look IDD-derived. v2 must start from stock "
             f"weights (e.g. {ARCHITECTURES[arch]['default_weights']}), never the "
@@ -126,6 +144,8 @@ def check_weights(weights: str, arch: str = "yolov8") -> None:
     if base not in known:
         die(f"'{base}' is not a recognized stock {arch} checkpoint. "
             f"Start from {ARCHITECTURES[arch]['default_weights']} or another stock variant.")
+    if arch == "libreyolo" and os.path.exists(weights) and _sha256(weights) != known[base][1]:
+        die(f"SHA-256 mismatch for '{weights}': expected stock LibreYOLO weights.")
 
 
 def check_framework_license(arch: str, accept_agpl: bool) -> dict:
@@ -140,8 +160,8 @@ def check_framework_license(arch: str, accept_agpl: bool) -> dict:
         die(f"{spec['framework']} is {spec['license']}. Shipping a v2 model trained "
             f"with it commercially requires an Ultralytics Enterprise License.\n"
             f"Either:\n"
-            f"  - use the permissive path:  --arch rfdetr   (Apache-2.0, no "
-            f"obligation, better domain transfer), or\n"
+            f"  - use the permissive path:  --arch libreyolo   (MIT, no "
+            f"obligation, runs live on the phone), or\n"
             f"  - pass --accept-agpl to record that the Enterprise License is "
             f"procured.")
     return spec
@@ -154,12 +174,13 @@ def check_dataset(data_yaml: str, license_ack: str) -> None:
         die(f"Dataset path '{data_yaml}' looks like IDD. v2 requires commercially "
             f"usable data (partner-supplied, self-collected, or commercially licensed).")
     try:
-        configs = [path]
-        if path.is_dir():
-            configs = [path / split / "_annotations.coco.json" for split in ("train", "valid", "test")]
-            configs = [config for config in configs if config.is_file()]
-            if not configs:
-                die(f"Dataset directory '{data_yaml}' has no COCO annotation indexes.")
+        root = path if path.is_dir() else path.parent
+        configs = [root / split / "_annotations.coco.json" for split in ("train", "valid", "test")]
+        configs = [config for config in configs if config.is_file()]
+        if not path.is_dir():
+            configs.insert(0, path)
+        elif not configs:
+            die(f"Dataset directory '{data_yaml}' has no COCO annotation indexes.")
         for config in configs:
             if any(m in config.read_text(encoding="utf-8").lower() for m in IDD_MARKERS):
                 die(f"'{config}' references IDD paths/names internally.")
@@ -203,8 +224,11 @@ def check_resume(args: argparse.Namespace, out_dir: str) -> str | None:
     A resumed run inherits the checkpoint's lineage, so RULE 1 has to cover it too:
     only a checkpoint whose own provenance.json matches this run is accepted.
     """
-    last = Path(out_dir) / RFDETR_LAST_CHECKPOINT
+    run = Path(out_dir)
+    last = run / (LIBREYOLO_LAST_CHECKPOINT if args.arch == "libreyolo" else RFDETR_LAST_CHECKPOINT)
     if not last.is_file():
+        if args.arch == "libreyolo" and ((run / RFDETR_LAST_CHECKPOINT).exists() or any(last.parent.glob("*.pt"))):
+            die(f"Found existing checkpoints but no '{last}'. Choose a new run directory.")
         if args.resume:
             print(f"--resume: no {last} yet, starting from {args.weights}.")
         return None
@@ -213,13 +237,16 @@ def check_resume(args: argparse.Namespace, out_dir: str) -> str | None:
               f"Pass --resume to continue it, or choose another --name or --output-dir.", file=sys.stderr)
         sys.exit(2)
     try:
-        recorded = json.loads((last.parent / "provenance.json").read_text(encoding="utf-8"))
+        recorded = json.loads((run / "provenance.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         die(f"Cannot resume '{last}': it has no readable provenance.json, so its lineage is unknown.")
-    if recorded.get("status") not in ("training", "complete"):
+    if not isinstance(recorded, dict) or recorded.get("status") not in ("training", "complete"):
         die(f"Cannot resume '{last}': its provenance.json was not written by a training run.")
     current = {"arch": args.arch, "base_weights": args.weights,
                "data_license_ack": args.data_license, "imgsz": args.imgsz}
+    if args.arch == "libreyolo":
+        current.update(data_yaml=os.path.abspath(args.data), base_weights_sha256=args.stock_sha256,
+                       base_weights_license=args.stock_license, augmentations=augmentation_settings(args))
     changed = [f"{key}: {recorded.get(key)!r} -> {value!r}"
                for key, value in current.items() if recorded.get(key) != value]
     if changed:
@@ -254,7 +281,8 @@ def write_provenance(args, out_dir: str, status: str = "complete") -> None:
         "framework": spec["framework"],
         "framework_license": spec["license"],
         "base_weights": args.weights,
-        "base_weights_sha256": _sha256(args.weights),
+        "base_weights_sha256": (args.stock_sha256 if args.arch == "libreyolo" and status != "checked"
+                                else _sha256(args.weights)),
         "data_yaml": os.path.abspath(args.data),
         "data_license_ack": args.data_license,
         "imgsz": args.imgsz,
@@ -274,6 +302,8 @@ def write_provenance(args, out_dir: str, status: str = "complete") -> None:
                "Enterprise License, acknowledged via --accept-agpl.")
         ),
     }
+    if args.arch == "libreyolo":
+        manifest["base_weights_license"] = args.stock_license
     path = os.path.join(out_dir, "provenance.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
@@ -314,6 +344,49 @@ def train_yolov8(args) -> str:
         **augmentations,
     )
     return str(model.trainer.save_dir)
+
+
+def _trained_epochs(checkpoint: Path) -> int:
+    import torch
+    return torch.load(checkpoint, map_location="cpu", weights_only=True)["epoch"] + 1
+
+
+def train_libreyolo(args, out_dir: str, resume: str | None = None) -> None:
+    """Permissive path for the phone: YOLOv9-t through LibreYOLO (MIT code and weights)."""
+    try:
+        from libreyolo import LibreYOLO
+    except ImportError:
+        die("LibreYOLO is not installed. Run pip install libreyolo==1.8.0")
+
+    run = Path(out_dir).absolute()
+    weights = Path(resume or args.weights).absolute()
+    if not resume and not weights.exists():
+        from libreyolo.utils.download import download_url_to_path
+
+        weights = run / "stock" / weights.name
+        url = f"https://huggingface.co/LibreYOLO/{weights.stem}/resolve/main/{weights.name}"
+        download_url_to_path(url, weights)
+    if not weights.is_file():
+        die(f"Missing weights '{weights}'.")
+    if not resume:
+        check_weights(str(weights), args.arch)
+    elif _trained_epochs(weights) >= args.epochs:
+        # LibreYOLO raises here; re-running a finished command should be harmless.
+        print(f"'{weights}' has already trained {args.epochs} epochs. Nothing to do.")
+        return
+
+    # A bare filename lets LibreYOLO prefer a different file under weights/.
+    model = LibreYOLO(str(weights), device="cpu")
+    augmentations = {f"{key}_prob": getattr(args, key) for key in ("mosaic", "mixup")
+                     if getattr(args, key) is not None}
+    write_provenance(args, out_dir, "training")
+    model.train(
+        data=args.data, imgsz=args.imgsz, epochs=args.epochs, batch=args.batch,
+        patience=args.patience, device=args.device, project=str(run.parent),
+        name=run.name, exist_ok=True, resume=bool(resume),
+        letterbox_pad="center",  # as computeLetterbox() in the app; LibreYOLO defaults to top-left
+        **augmentations,
+    )
 
 
 def train_rfdetr(args, out_dir: str, resume: str | None = None) -> None:
@@ -361,9 +434,9 @@ def main() -> None:
                     choices=["commercial", "self-collected", "partner"],
                     help="Provenance acknowledgement for the training data")
     ap.add_argument("--arch", default="yolov8", choices=sorted(ARCHITECTURES),
-                    help="Detector architecture. 'rfdetr' (Apache-2.0) is the "
-                         "commercially clean choice; 'yolov8' is AGPL-3.0 and "
-                         "requires --accept-agpl.")
+                    help="Detector architecture. 'libreyolo' (YOLOv9-t, MIT) is the "
+                         "commercially clean choice for the phone; 'rfdetr' is Apache-2.0; "
+                         "'yolov8' is AGPL-3.0 and requires --accept-agpl.")
     ap.add_argument("--accept-agpl", action="store_true",
                     help="Record that an Ultralytics Enterprise License is procured. "
                          "Required for --arch yolov8; meaningless for permissive archs.")
@@ -379,10 +452,10 @@ def main() -> None:
     ap.add_argument("--name", default=None,
                     help="Run name; defaults to v2_<arch>")
     ap.add_argument("--output-dir", default=None,
-                    help="RF-DETR run directory; defaults to runs/detect/<name>. On Colab, "
+                    help="RF-DETR or LibreYOLO run directory; defaults to runs/detect/<name>. On Colab, "
                          "point it at mounted Google Drive so checkpoints survive the session.")
     ap.add_argument("--resume", action="store_true",
-                    help="RF-DETR: continue from last.ckpt in the run directory, or start "
+                    help="Continue from RF-DETR last.ckpt or LibreYOLO weights/last.pt, or start "
                          "fresh if there is none. --epochs stays the total, not extra epochs.")
     ap.add_argument("--copy-paste", type=augmentation_value, help="YOLO copy-paste fraction (requires polygon labels)")
     ap.add_argument("--mosaic", type=augmentation_value, help="YOLO mosaic probability")
@@ -397,14 +470,23 @@ def main() -> None:
         args.weights = ARCHITECTURES[args.arch]["default_weights"]
     if args.name is None:
         args.name = f"v2_{args.arch}"
-    if args.arch != "rfdetr" and (args.resume or args.output_dir):
-        ap.error("--resume and --output-dir require --arch rfdetr.")
+    if args.arch == "yolov8" and (args.resume or args.output_dir):
+        ap.error("--resume and --output-dir require --arch rfdetr or libreyolo.")
 
     # ── Firewall gates ────────────────────────────────────────────────────────
     spec = check_framework_license(args.arch, args.accept_agpl)   # RULE 3
     check_weights(args.weights, args.arch)                        # RULE 1
     check_dataset(args.data, args.data_license)                   # RULE 2
     args.distillation = check_teacher(args)
+    if args.arch == "libreyolo":
+        args.stock_license, args.stock_sha256 = spec["stock_weights"][Path(args.weights).name]
+        if not os.path.isfile(args.data):
+            ap.error("LibreYOLO requires a YOLO data.yaml file.")
+        if args.imgsz != 320:
+            ap.error("LibreYOLO requires --imgsz 320 to match the app.")
+        if args.copy_paste is not None or args.class_balance is not None:
+            ap.error("LibreYOLO detection does not support --copy-paste or --class-balance. "
+                     "Use --mosaic and --mixup.")
     if args.arch == "rfdetr" and any(augmentation_settings(args).values()):
         ap.error("These augmentation hooks require --arch yolov8. For RF-DETR, prepare the COCO training split upstream.")
     print(f"Firewall checks passed: {spec['framework']} ({spec['license']}), "
@@ -417,7 +499,7 @@ def main() -> None:
               "required for commercial deployment (recorded via --accept-agpl).\n")
 
     out_dir = args.output_dir or os.path.join("runs", "detect", args.name)
-    resume = check_resume(args, out_dir) if args.arch == "rfdetr" else None
+    resume = check_resume(args, out_dir) if args.arch != "yolov8" else None
     if args.check_only:
         if resume is None:  # never downgrade the record of a run that already has progress
             write_provenance(args, out_dir, "checked")
@@ -428,6 +510,8 @@ def main() -> None:
     # installed — the firewall gates must be runnable on any machine.
     if args.arch == "rfdetr":
         train_rfdetr(args, out_dir, resume)
+    elif args.arch == "libreyolo":
+        train_libreyolo(args, out_dir, resume)
     else:
         out_dir = train_yolov8(args)
     write_provenance(args, out_dir)
@@ -440,6 +524,9 @@ def main() -> None:
               "YOLOv8's [1,16,2100]. InferenceEngine.parseOutput() must be "
               "rewritten for it — no NMS needed, but boxes are cxcywh in [0,1] "
               "and logits need a sigmoid, not YOLO's objectness layout.")
+    elif args.arch == "libreyolo":
+        print(f"\nDone. v2 weights: {os.path.join(out_dir, 'weights', 'best.pt')}")
+        print("Next: training/export_libreyolo.py makes the INT8 .tflite for the app.")
     else:
         best = os.path.join(out_dir, "weights", "best.pt")
         print(f"\nDone. v2 weights: {best}")
