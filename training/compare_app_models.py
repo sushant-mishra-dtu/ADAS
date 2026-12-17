@@ -4,9 +4,10 @@ compare_app_models.py - Score .tflite detectors on the same photos, the way the 
 
     python compare_app_models.py /path/to/valid old.tflite new.tflite
 
+    pip install numpy opencv-python-headless pycocotools ai-edge-litert
+
 The folder needs COCO labels in _annotations.coco.json with the app's class names. Photos made by
-prepare_v2_data.py are also reported per source. Needs numpy, opencv, pycocotools and either
-ai-edge-litert or tensorflow.
+prepare_v2_data.py are also reported per source.
 
 The result says which model fits these labels better. Labels drawn by a model, such as those on the
 dashcam photos, favour whichever detector was trained on that model's labels.
@@ -57,18 +58,11 @@ def detections(output: np.ndarray, scale: float, left: int, top: int) -> list[tu
     return sorted(found, key=lambda d: -d[1])[:MAX_BOXES]
 
 
-def interpreter(model: str, threads: int):
-    try:
-        from ai_edge_litert.interpreter import Interpreter
-    except ImportError:
-        from tensorflow.lite import Interpreter
+def predict(model: str, folder: Path, images: list[dict], threads: int) -> list[tuple[int, int, float, list[float]]]:
+    from ai_edge_litert.interpreter import Interpreter
+
     net = Interpreter(model, num_threads=threads)
     net.allocate_tensors()
-    return net
-
-
-def predict(model: str, folder: Path, images: list[dict], threads: int) -> list[tuple[int, int, float, list[float]]]:
-    net = interpreter(model, threads)
     inputs, outputs = net.get_input_details()[0], net.get_output_details()[0]
     if inputs["dtype"] != np.float32 or len(outputs["shape"]) != 3 or 4 + len(CLASSES) not in outputs["shape"][1:]:
         sys.exit(f"{model} does not have the app's input and output.")
