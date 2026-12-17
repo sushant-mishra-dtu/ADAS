@@ -194,8 +194,11 @@ Road users are person, bicycle, car, motorcycle, bus and truck. To check the
 script, the same models were scored at 640 px: YOLOv9-t 38.3 and YOLOv8n 37.3 equal their published
 scores, while PicoDet-L 40.6 and RTMDet-tiny 40.1 are 0.3 and 1.0 below theirs.
 
-The phone times above are for models converted entirely to INT8. The version with float decoding has
-not been timed or run in the app yet. None of this measures accuracy on Indian roads.
+Float decoding is also faster for YOLOv9-t. On the same phone, with the stock 80-class weights and
+three runs each, the files scored here took 22 ms (YOLOv9-t), 29 ms (PicoDet-L) and 18 ms (YOLOv8n),
+against 17 ms for the app's current model. The times in the previous section are for models converted
+entirely to INT8. The YOLOv9-t file has not been run inside the app yet, and none of this measures
+accuracy on Indian roads.
 
 YOLOv9-t is as accurate as YOLOv8n without the AGPL licence, and fits the app as it is. PicoDet-L is
 slightly better in INT8, but it stretches photos to a square where the app pads them, so the app and
