@@ -34,6 +34,13 @@ Usage:
     python train_v2.py --arch yolov8 --accept-agpl \
         --data /path/to/partner_data.yaml --data-license commercial
 
+    # Interruptible machines (Google Colab): keep checkpoints on storage that
+    # survives the session, and re-run the same command to continue.
+    python train_v2.py --arch rfdetr --data /path/to/coco_dir --data-license partner \
+        --output-dir /content/drive/MyDrive/adas_v2/run1 --resume
+
+    training/train_v2_colab.ipynb wraps this for Colab.
+
 Same knobs as train.py otherwise (imgsz MUST stay 320 to match the app).
 
 Training augmentations (YOLOv8): pass --copy-paste, --mosaic and --mixup with
@@ -70,6 +77,8 @@ RFDETR_TEACHER = "rf-detr-large.pth"
 RFDETR_TEACHER_MD5 = "992c8e862aa733a7bb2777e45d49f1a0"
 RFDETR_NANO_MD5 = "fb6504cce7fbdc783f7a46991f07639f"
 AUGMENTATION_OPTIONS = ("copy_paste", "mosaic", "mixup", "class_balance")
+# RF-DETR rewrites this full checkpoint (weights, optimizer, schedule) every epoch.
+RFDETR_LAST_CHECKPOINT = "last.ckpt"
 
 # Supported detector architectures and their licensing posture.
 #
@@ -188,6 +197,36 @@ def check_teacher(args: argparse.Namespace) -> dict | None:
     }
 
 
+def check_resume(args: argparse.Namespace, out_dir: str) -> str | None:
+    """Return the checkpoint to continue from, or None to start from stock weights.
+
+    A resumed run inherits the checkpoint's lineage, so RULE 1 has to cover it too:
+    only a checkpoint whose own provenance.json matches this run is accepted.
+    """
+    last = Path(out_dir) / RFDETR_LAST_CHECKPOINT
+    if not last.is_file():
+        if args.resume:
+            print(f"--resume: no {last} yet, starting from {args.weights}.")
+        return None
+    if not args.resume:
+        print(f"'{last}' already exists and would be overwritten.\n"
+              f"Pass --resume to continue it, or choose another --name or --output-dir.", file=sys.stderr)
+        sys.exit(2)
+    try:
+        recorded = json.loads((last.parent / "provenance.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        die(f"Cannot resume '{last}': it has no readable provenance.json, so its lineage is unknown.")
+    if recorded.get("status") not in ("training", "complete"):
+        die(f"Cannot resume '{last}': its provenance.json was not written by a training run.")
+    current = {"arch": args.arch, "base_weights": args.weights,
+               "data_license_ack": args.data_license, "imgsz": args.imgsz}
+    changed = [f"{key}: {recorded.get(key)!r} -> {value!r}"
+               for key, value in current.items() if recorded.get(key) != value]
+    if changed:
+        die(f"Cannot resume '{last}' with different settings ({'; '.join(changed)}).")
+    return str(last)
+
+
 def augmentation_value(value: str) -> float:
     number = float(value)
     if not 0 <= number <= 1:
@@ -199,13 +238,17 @@ def augmentation_settings(args: argparse.Namespace) -> dict:
     return {name: getattr(args, name, None) for name in AUGMENTATION_OPTIONS}
 
 
-def write_provenance(args, out_dir: str) -> None:
-    """Record an auditable provenance manifest next to the run."""
+def write_provenance(args, out_dir: str, status: str = "complete") -> None:
+    """Record an auditable provenance manifest next to the run.
+
+    status is "checked" (--check-only), "training" or "complete".
+    """
     os.makedirs(out_dir, exist_ok=True)
     spec = ARCHITECTURES[args.arch]
     permissive = spec["permissive"]
     manifest = {
         "track": "v2-commercial",
+        "status": status,
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "arch": args.arch,
         "framework": spec["framework"],
@@ -273,7 +316,7 @@ def train_yolov8(args) -> str:
     return str(model.trainer.save_dir)
 
 
-def train_rfdetr(args) -> None:
+def train_rfdetr(args, out_dir: str, resume: str | None = None) -> None:
     """Permissive path: RF-DETR (Apache-2.0).
 
     Kept deliberately thin — RF-DETR's trainer takes a COCO-format dataset
@@ -285,7 +328,7 @@ def train_rfdetr(args) -> None:
         from rfdetr import RFDETRNano
     except ImportError:
         die("RF-DETR is not installed in this environment.\n"
-            "  pip install rfdetr\n"
+            "  pip install \"rfdetr[train]\"\n"
             "(Or run with --check-only to exercise the firewall gates alone.)")
 
     dataset_dir = args.data
@@ -294,14 +337,19 @@ def train_rfdetr(args) -> None:
         # COCO-format splits.
         dataset_dir = os.path.dirname(os.path.abspath(dataset_dir))
 
-    model = RFDETRNano(pretrain_weights=args.weights)
+    model = RFDETRNano(pretrain_weights=args.weights, resolution=args.imgsz)
+    # Written before training so an interrupted run can prove its lineage on --resume.
+    write_provenance(args, out_dir, "training")
     model.train(
         dataset_dir=dataset_dir,
         epochs=args.epochs,
         batch_size=args.batch,
         grad_accum_steps=1,
         lr=1e-4,
-        output_dir=os.path.join("runs", "detect", args.name),
+        output_dir=out_dir,
+        resume=resume,
+        num_workers=min(os.cpu_count() or 2, 16),  # RF-DETR's default of 2 starves a fast GPU
+        progress_bar="tqdm",
     )
 
 
@@ -330,6 +378,12 @@ def main() -> None:
     ap.add_argument("--device", default="0", help="'0' = first GPU (ROCm), or 'cpu'")
     ap.add_argument("--name", default=None,
                     help="Run name; defaults to v2_<arch>")
+    ap.add_argument("--output-dir", default=None,
+                    help="RF-DETR run directory; defaults to runs/detect/<name>. On Colab, "
+                         "point it at mounted Google Drive so checkpoints survive the session.")
+    ap.add_argument("--resume", action="store_true",
+                    help="RF-DETR: continue from last.ckpt in the run directory, or start "
+                         "fresh if there is none. --epochs stays the total, not extra epochs.")
     ap.add_argument("--copy-paste", type=augmentation_value, help="YOLO copy-paste fraction (requires polygon labels)")
     ap.add_argument("--mosaic", type=augmentation_value, help="YOLO mosaic probability")
     ap.add_argument("--mixup", type=augmentation_value, help="YOLO mixup probability")
@@ -343,6 +397,8 @@ def main() -> None:
         args.weights = ARCHITECTURES[args.arch]["default_weights"]
     if args.name is None:
         args.name = f"v2_{args.arch}"
+    if args.arch != "rfdetr" and (args.resume or args.output_dir):
+        ap.error("--resume and --output-dir require --arch rfdetr.")
 
     # ── Firewall gates ────────────────────────────────────────────────────────
     spec = check_framework_license(args.arch, args.accept_agpl)   # RULE 3
@@ -360,23 +416,26 @@ def main() -> None:
         print("REMINDER: AGPL-3.0 framework — an Ultralytics Enterprise License is "
               "required for commercial deployment (recorded via --accept-agpl).\n")
 
-    out_dir = os.path.join("runs", "detect", args.name)
+    out_dir = args.output_dir or os.path.join("runs", "detect", args.name)
+    resume = check_resume(args, out_dir) if args.arch == "rfdetr" else None
     if args.check_only:
-        write_provenance(args, out_dir)
+        if resume is None:  # never downgrade the record of a run that already has progress
+            write_provenance(args, out_dir, "checked")
         print("--check-only: stopping before training.")
         return
 
     # Imports live inside main so --check-only works without either framework
     # installed — the firewall gates must be runnable on any machine.
     if args.arch == "rfdetr":
-        train_rfdetr(args)
+        train_rfdetr(args, out_dir, resume)
     else:
         out_dir = train_yolov8(args)
     write_provenance(args, out_dir)
     if args.arch == "rfdetr":
         best = os.path.join(out_dir, "checkpoint_best_total.pth")
         print(f"\nDone. v2 weights: {best}")
-        print("Next: export to TFLite via RF-DETR's ONNX export, then onnx2tf.")
+        print("Next: export to .tflite with RF-DETR's format=\"litert\" (last step of "
+              "training/train_v2_colab.ipynb). Its onnx2tf route crashes on this model.")
         print("NOTE: RF-DETR output is a DETR-style [boxes, logits] pair, NOT "
               "YOLOv8's [1,16,2100]. InferenceEngine.parseOutput() must be "
               "rewritten for it — no NMS needed, but boxes are cxcywh in [0,1] "

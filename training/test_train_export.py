@@ -123,6 +123,71 @@ class TrainingTest(unittest.TestCase):
             self.assertEqual(metadata["jev_role"], "curator-only")
             self.assertEqual(metadata["status"], "planned")
 
+    def run_rfdetr(self, root, *extra, train=None):
+        """Run the real CLI against a mocked RF-DETR and return the mocked model class."""
+        data = Path(root) / "coco"
+        (data / "train").mkdir(parents=True, exist_ok=True)
+        (data / "train" / "_annotations.coco.json").write_text('{"images": []}', encoding="utf-8")
+        nano = Mock()
+        nano.return_value.train.side_effect = train
+        argv = ["train_v2.py", "--arch", "rfdetr", "--data", str(data), "--data-license", "partner",
+                "--output-dir", str(Path(root) / "run"), *extra]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                patch.dict(sys.modules, {"rfdetr": SimpleNamespace(RFDETRNano=nano)}):
+            train_v2.main()
+        return nano
+
+    def test_rfdetr_trains_at_the_recorded_size_in_the_output_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / "run"
+            nano = self.run_rfdetr(directory, "--resume")  # nothing to resume yet: starts fresh
+            nano.assert_called_once_with(pretrain_weights="rf-detr-nano.pth", resolution=320)
+            options = nano.return_value.train.call_args.kwargs
+            self.assertEqual(options["output_dir"], str(run))
+            self.assertIsNone(options["resume"])
+            provenance = json.loads((run / "provenance.json").read_text())
+            self.assertEqual((provenance["status"], provenance["imgsz"]), ("complete", 320))
+
+    def test_rfdetr_interrupted_run_resumes_but_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / "run"
+            last = run / "last.ckpt"
+
+            def interrupted(**_):
+                last.write_bytes(b"epoch 1")
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_rfdetr(directory, train=interrupted)
+            self.assertEqual(json.loads((run / "provenance.json").read_text())["status"], "training")
+
+            with self.assertRaises(SystemExit) as error:
+                self.run_rfdetr(directory)
+            self.assertEqual(error.exception.code, 2)
+            options = self.run_rfdetr(directory, "--resume").return_value.train.call_args.kwargs
+            self.assertEqual(options["resume"], str(last))
+
+    def test_resume_rejects_checkpoints_of_unknown_or_different_lineage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / "run"
+            run.mkdir()
+            (run / "last.ckpt").write_bytes(b"came from somewhere else")
+            good = {"status": "training", "arch": "rfdetr", "base_weights": "rf-detr-nano.pth",
+                    "data_license_ack": "partner", "imgsz": 320}
+            for record in (None, "not json", {**good, "status": "checked"}, {**good, "base_weights": "best.pt"},
+                           {**good, "data_license_ack": "commercial"}, {**good, "imgsz": 384}):
+                if record is not None:
+                    text = record if isinstance(record, str) else json.dumps(record)
+                    (run / "provenance.json").write_text(text, encoding="utf-8")
+                with self.subTest(record=record), self.assertRaises(SystemExit) as error:
+                    self.run_rfdetr(directory, "--resume")
+                self.assertEqual(error.exception.code, 2)
+            (run / "provenance.json").write_text(json.dumps(good), encoding="utf-8")
+            self.run_rfdetr(directory, "--resume", "--check-only")
+            self.assertEqual(json.loads((run / "provenance.json").read_text()), good)
+            self.run_rfdetr(directory, "--resume")
+
 
 if __name__ == "__main__":
     unittest.main()

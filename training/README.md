@@ -129,3 +129,26 @@ labels must change or every detection will be mislabeled / misparsed:
 Rebuild in WSL (`bash gradlew assembleDebug`), install via Windows `adb`, point at
 Indian traffic. **Acceptance:** measurably better detection on India-specific
 hazards (autorickshaws, animals, two-wheeler swarms) than stock COCO.
+
+---
+
+# v2 detector on Google Colab
+
+The steps above train the research model on IDD. The commercial-track v2 model uses
+`train_v2.py` with RF-DETR Nano instead, and must never see IDD data or weights.
+
+[train_v2_colab.ipynb](train_v2_colab.ipynb) runs it on a Colab GPU: in Colab choose
+**File > Open notebook > Upload**, pick an L4 GPU, and run all cells. With `SMOKE_TEST`
+on it uses a generated dataset, so the whole chain can be checked before real data exists.
+
+Colab deletes its disk when a session ends, so the notebook passes two options that also
+work on any other interruptible machine:
+
+- `--output-dir` puts checkpoints on storage that survives, such as mounted Google Drive.
+- `--resume` continues from `last.ckpt` there, or starts fresh if there is none. It only
+  accepts a checkpoint whose `provenance.json` matches the run, so an IDD-derived
+  checkpoint cannot be slipped in. Without it, existing progress is never overwritten.
+
+The last step exports a `.tflite` through RF-DETR's `litert` route (its `tflite` route crashes on
+this model) and compares it with the original. The app cannot load RF-DETR output yet, and the
+model needs about ten times the computation of YOLOv8n at 320 px, so measure it on the phone early.
