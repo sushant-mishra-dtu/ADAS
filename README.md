@@ -437,9 +437,6 @@ val interpreter = Interpreter(model, options)
   - [x] Selective Wi-Fi / LTE upload to cloud ingestion API — Wi-Fi-gated JSON
         `AnomalyPacket` POST; **verified end-to-end** against `cloud/ingestion`
         (metadata-only for now; clip bytes land once REC is implemented)
-  - [x] On-device PII blurring — face redaction on the live overlay, **verified
-        on-device** (license-plate model + MediaPipe upgrade + stored-frame
-        scrubbing still open)
 
 ---
 

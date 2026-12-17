@@ -60,7 +60,6 @@ class EventLogRepositoryTest {
               "triggeredAtMs": 1000,
               "frameCount": 2,
               "durationMs": 500,
-              "redacted": true,
               "format": "jpeg-sequence",
               "frames": [
                 { "file": "frame_0000.jpg", "tMs": 500 },
@@ -84,7 +83,6 @@ class EventLogRepositoryTest {
               "capturedAtEpochMs": $newerEpoch,
               "frameCount": 1,
               "durationMs": 0,
-              "redacted": true,
               "format": "jpeg-sequence",
               "frames": [
                 { "file": "frame_0000.jpg", "tMs": 2000 }

@@ -2,13 +2,11 @@ package com.example.adas
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.example.adas.lane.LaneDetector
-import com.example.adas.privacy.FaceBlurrer
 import com.example.adas.rec.EventRecorder
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
@@ -95,9 +93,9 @@ internal class LatestFrameDispatcher<T : Any>(
  * CameraX frame analyzer.
  *
  * Object detection and lane sampling run on CameraX's analysis executor (which uses
- * `KEEP_ONLY_LATEST`), while [FaceBlurrer] + [EventRecorder] encoding run asynchronously
- * on a dedicated single-thread worker with drop-oldest backpressure so privacy masking
- * and JPEG compression never stall [InferenceEngine.detect].
+ * `KEEP_ONLY_LATEST`), while [EventRecorder] encoding runs asynchronously on a dedicated
+ * single-thread worker with drop-oldest backpressure so JPEG compression never stalls
+ * [InferenceEngine.detect].
  */
 class FrameAnalyzer @JvmOverloads constructor(
     private val engine: InferenceEngine,
@@ -105,27 +103,21 @@ class FrameAnalyzer @JvmOverloads constructor(
     private val recorder: EventRecorder,
     private val main: Executor,
     private val viewModel: AdasViewModel,
-    privacyExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "adas-privacy-recorder").apply { isDaemon = true }
+    recorderExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "adas-recorder").apply { isDaemon = true }
     }
 ) : ImageAnalysis.Analyzer {
 
-    private data class PrivacyFrame(
-        val session: Long,
-        val bitmap: Bitmap,
-        val personBoxes: List<RectF>,
-        val timestampMs: Long
-    )
+    private data class RecorderFrame(val bitmap: Bitmap, val timestampMs: Long)
 
-    private val faces = FaceBlurrer()
     private val lanes = LaneDetector()
     private val rotateMatrix = Matrix()
     private var count = 0L
     private var reportedError = false
 
-    private val privacyDispatcher = LatestFrameDispatcher<PrivacyFrame>(
-        executor = privacyExecutor,
-        onProcess = ::processPrivacyFrame,
+    private val recorderDispatcher = LatestFrameDispatcher<RecorderFrame>(
+        executor = recorderExecutor,
+        onProcess = ::recordFrame,
         onDrop = { dropped ->
             if (!dropped.bitmap.isRecycled) {
                 dropped.bitmap.recycle()
@@ -192,31 +184,13 @@ class FrameAnalyzer @JvmOverloads constructor(
             main.execute { viewModel.updateLane(session, lane.first, lane.second) }
         }
 
-        val personBoxes = results.mapNotNull {
-            if (it.label == "person" || it.label == "rider") RectF(it.boundingBox) else null
-        }
-        // Hand off exclusive bitmap ownership to the background privacy/recorder worker.
-        privacyDispatcher.submit(PrivacyFrame(session, bitmap, personBoxes, now))
+        // Hand off exclusive bitmap ownership to the background recorder worker.
+        recorderDispatcher.submit(RecorderFrame(bitmap, now))
     }
 
-    private fun processPrivacyFrame(frame: PrivacyFrame) {
+    private fun recordFrame(frame: RecorderFrame) {
         try {
-            // Inspect every stored frame. Mask detected road users too, including profiles
-            // that the frontal face detector can miss. Never store a frame on analysis error.
-            val boxes = try {
-                faces.detect(frame.bitmap)
-            } catch (e: Exception) {
-                Log.w("FrameAnalyzer", "Masking failed", e)
-                recorder.frameUnavailable(frame.session)
-                return
-            } catch (e: LinkageError) {
-                Log.w("FrameAnalyzer", "Masking failed", e)
-                recorder.frameUnavailable(frame.session)
-                return
-            }
-            main.execute { viewModel.updateFaceBoxes(frame.session, boxes) }
-            val masks = if (frame.personBoxes.isEmpty()) boxes else boxes + frame.personBoxes
-            recorder.offerFrame(frame.session, frame.bitmap, masks, frame.timestampMs)
+            recorder.offerFrame(session, frame.bitmap, frame.timestampMs)
         } finally {
             if (!frame.bitmap.isRecycled) {
                 frame.bitmap.recycle()
@@ -224,9 +198,9 @@ class FrameAnalyzer @JvmOverloads constructor(
         }
     }
 
-    /** Drops any queued unredacted frame and shuts down the privacy/recorder worker cleanly. */
+    /** Drops any queued frame and shuts down the recorder worker cleanly. */
     fun close() {
-        privacyDispatcher.close()
+        recorderDispatcher.close()
     }
 
     private fun failed(error: Throwable) {

@@ -14,8 +14,8 @@ Repo root (WSL): `/mnt/c/Users/MANISH KUMAR/Desktop/Engineering Projects and Lea
 | YOLOv8n/IDD 12-class model + OTA dynamic loader (`InferenceEngine.kt`, `ModelLoader.kt`) | ✅ **Verified on Galaxy A55 (2026-12-14):** 2×2 CPU vs GPU benchmark complete (INT8 CPU XNNPACK **19.98 ms** vs GPU **53.58 ms**; FP32/FP16 CPU **62.17 ms** vs GPU **53.56 ms** → default stays **CPU XNNPACK + INT8**). Dynamic `filesDir/models/` (`active.tflite`, SHA-256 `active.json`, `labels.txt`, `thresholds.json`) + `NormalizedRoi` + two-threshold `detectWithLowConfidence()` all live-verified. |
 | OBD-II ELM327 **BLE** telemetry (`obd/` package) | 🟡 Multi-PID: speed `010D` + RPM `010C` + coolant `0105` + throttle `0111` (generic `parseMode01`, round-robin poller, sim emits all four, Settings "Engine" row, fields ride in `AnomalyPacket` → JSONL lake). Unit-tested; **real ELM327 BLE dongle hardware test pending**. |
 | GNSS geotagging (`geo/`) | ✅ Verified live (HUD readout + tags packets; also HUD speed fallback via GPS speed-over-ground). |
-| Event recorder + selective upload (`rec/`, `upload/`) | ✅ **Verified live phone → PC (`adb reverse :8137`, 2026-12-14):** `EventRecorder` captures redacted JPEG clips (`filesDir/events/`), `UploadClient.uploadClip()` POSTs redacted clips to `/ingest/clip` (Wi-Fi-gated, `X-API-Key`), and `UploadClient.syncModel()` fetches `/models/latest` (`v1.1.0-idd-int8`, SHA-256 verified). MP4 muxing behind `writeClip` remains an optional upgrade. |
-| PII blur (`privacy/`, `FrameAnalyzer.kt`) | 🟡 Face + `person`/`rider` bounding-box redaction burnt into stored JPEG clips on a dedicated drop-oldest `LatestFrameDispatcher` background worker (never stores unredacted frames on `FaceBlurrer` error). **Plate blur + MediaPipe face upgrade remain open.** |
+| Event recorder + selective upload (`rec/`, `upload/`) | ✅ **Verified live phone → PC (`adb reverse :8137`, 2026-12-14):** `EventRecorder` captures JPEG clips (`filesDir/events/`), `UploadClient.uploadClip()` POSTs clips to `/ingest/clip` (Wi-Fi-gated, `X-API-Key`), and `UploadClient.syncModel()` fetches `/models/latest` (`v1.1.0-idd-int8`, SHA-256 verified). MP4 muxing behind `writeClip` remains an optional upgrade. |
+| Face masking | Removed on 2026-12-17: clips recorded from then on show people's faces. |
 
 **The model:** 12 classes in order — person, rider, car, truck, bus, motorcycle, bicycle,
 autorickshaw, animal, traffic_sign, traffic_light, vehicle_fallback
@@ -42,8 +42,8 @@ Confidence threshold 0.30 (INT8 compresses scores).
   `out_proj.weight` directly, bypassing forward()).
 
 **Architecture pattern (reuse it):** `TelemetrySource` interface (obd/) with real + simulated
-impls behind ViewModel-owned StateFlows; all capability packages (`obd/`, `geo/`, `upload/`,
-`privacy/`) are **decoupled from `InferenceEngine`** = model-agnostic = firewall-safe.
+impls behind ViewModel-owned StateFlows; all capability packages (`obd/`, `geo/`, `upload/`)
+are **decoupled from `InferenceEngine`** = model-agnostic = firewall-safe.
 
 ## Git / commit state — READ THIS
 
@@ -73,7 +73,7 @@ v1 model = IDD = **non-commercial research only**. Phase 4/5 = commercial = **v2
 Go-to-market: **license the pipeline, not the model** (partner brings data, owns their v2).
 Hard rules: (1) v2 trains from **stock `yolov8n.pt`**, never IDD `best.pt`; (2) Ultralytics is
 **AGPL-3.0** → Enterprise License or permissive-detector swap for commercial v2.
-Model-agnostic infra (OBD/GNSS/upload/PII/ingestion/dashboard/VLM-harness) is fine to build
+Model-agnostic infra (OBD/GNSS/upload/ingestion/dashboard/VLM-harness) is fine to build
 now — it never touches the model — but must not ship commercially bundled with the v1 IDD model.
 
 ## Environment
@@ -120,12 +120,9 @@ Per-item status follows; the rationale for each choice is preserved.
 4. ✅ **REC event recorder (`rec/`)**, 18 tests. Pre-roll ring buffer + post-roll, clip
    extension on re-trigger with a hard cap, cooldown, flush-on-teardown. Triggered
    automatically on DANGER and manually by the REC button.
-   **Deviation from the original plan, deliberately:** buffers redacted frames from the
-   existing ImageAnalysis stream rather than adding a CameraX `VideoCapture`. Reasons in
-   order: (a) frames are redacted *before* storage so PII never lands on disk in the clear —
-   a parallel VideoCapture writes the raw sensor stream, which the privacy roadmap forbids;
-   (b) `Recorder` has no ring buffer anyway; (c) a second video use case contends with the
-   front camera DDAWS wants. Trade: clips are ~15 FPS JPEG sequences, not H.264. MP4 muxing
+   **Deviation from the original plan, deliberately:** buffers frames from the existing
+   ImageAnalysis stream rather than adding a CameraX `VideoCapture`: (a) `Recorder` has no
+   ring buffer; (b) a second video use case contends with the front camera DDAWS wants. Trade: clips are ~15 FPS JPEG sequences, not H.264. MP4 muxing
    is a self-contained upgrade behind `EventRecorder.writeClip`.
 5. ✅ **LDW (AIS-188) (`lane/`)**, 21 tests. Scanline gradient search + least-squares fit +
    hysteresis + 60 km/h speed gate (UNECE R130, which AIS-188 follows). Classical CV, no
@@ -167,7 +164,7 @@ phone-feasible.
 Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydrogen, `t63` Codex) on branch `feat/jev-flywheel-model-upgrades`, integrated, and verified (**200/200 Android JVM tests + 102/102 cloud Python tests + 6/6 training/export Python tests + live `PipelineDeviceTest` & `adb reverse` end-to-end on Galaxy A55**):
 
 ### 1. Server-side loop (`cloud/`)
-- ✅ **Redacted keyframe/clip ingestion (`cloud/ingestion/server.py`):** `POST /ingest/clip` (refuses unredacted clips, sanitizes `clipId`/filenames, persists redacted JPEGs + SQLite `clips` table + `clips.jsonl`, optional `TRIAGE_HOOK`) and tenant-scoped `GET /clips`.
+- ✅ **Keyframe/clip ingestion (`cloud/ingestion/server.py`):** `POST /ingest/clip` (sanitizes `clipId`/filenames, persists JPEGs + SQLite `clips` table + `clips.jsonl`, optional `TRIAGE_HOOK`) and tenant-scoped `GET /clips`.
 - ✅ **TypeSafe AI Jev triage module (`cloud/triage/jev_triage.py`):** stdlib client for `POST /v1/systemone` (`TYPESAFE_API_KEY`, `TypeSafe-Danger-Zone-Images: true`) using `score`/`choice`/`noul` to verify FCW alerts (`0.3–0.7` → `human_review`), mine weak classes (`traffic_light`, `animal`, `vehicle_fallback`) and hard conditions (`night`, `rain`, `unmarked_road`), and enforce the ToS firewall in code (`FirewallViolationError` on `box`/`bbox`/`detect`).
 - ✅ **Live Jev + OTA + scene-graph verification (`2026-12-14`):**
   - Live phone-to-PC `adb reverse` (`tcp:8137` → `tcp:8137`) **OTA sync** (`v1.1.0-idd-int8`, SHA-256 verified) and **redacted clip upload** verified end-to-end from Galaxy A55 (`PipelineDeviceTest`, `1.39 s` with live server-side Jev triage).
@@ -178,9 +175,9 @@ Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydro
 
 ### 2. Phone-side & training/export upgrades
 - ✅ **Inference, threading & dynamic model loading (`FrameAnalyzer.kt`, `InferenceEngine.kt`, `ModelLoader.kt`):**
-  - `FrameAnalyzer.kt`: decoupled `FaceBlurrer` + `EventRecorder.offerFrame()` onto a dedicated single-thread `LatestFrameDispatcher` (drop-oldest backpressure, safe bitmap ownership/recycling, `close()` wired in `AdasCameraScreen.kt`).
+  - `FrameAnalyzer.kt`: decoupled `EventRecorder.offerFrame()` onto a dedicated single-thread `LatestFrameDispatcher` (drop-oldest backpressure, safe bitmap ownership/recycling, `close()` wired in `AdasCameraScreen.kt`).
   - `InferenceEngine.kt` + `ModelLoader.kt`: single-pass `FloatArray` + bulk `FloatBuffer.put()` preprocessing, dynamic NCHW/NHWC & rectangular/square tensor shapes, optional road-horizon `NormalizedRoi`, per-class `thresholds.json`, `detectWithLowConfidence()` (`DetectionBatch`), SHA-256-verified `filesDir/models/active.tflite` loading with bundled fallback, and GPU delegate opt-in + inference latency metrics.
-- ✅ **Tracking, redacted clip upload, OTA sync & export/train (`fcw/`, `upload/`, `export_model.py`, `training/train_v2.py`):**
+- ✅ **Tracking, clip upload, OTA sync & export/train (`fcw/`, `upload/`, `export_model.py`, `training/train_v2.py`):**
   - `fcw/CollisionEstimator.kt` + `CollisionSignals.kt`: ByteTrack-style two-threshold `updateScored()` (low-confidence `0.15–0.40` recovers active tracks only) + lane-aware `isInEgoPath(box, leftLane, rightLane)` wired into `AdasViewModel`.
   - `upload/UploadClient.kt`: Wi-Fi-gated `uploadClip()` (`POST /ingest/clip`), `syncModel()` (`GET /models/latest` + SHA-256 verification + atomic staging/rollback), and `X-API-Key` support, wired into `EventLogScreen.kt` and `SettingsSheet.kt`.
   - `export_model.py` + `training/train_v2.py`: `--fp16`, rectangular `--imgsz`, `--emit-manifest`, augmentation hooks (`--copy-paste`, `--mosaic`, `--mixup`, `--class-balance`), and Apache-2.0 `RF-DETR-Large` → `RF-DETR-Nano` teacher metadata with all three license firewall gates intact.
@@ -194,9 +191,8 @@ Implemented across three parallel Herdr streams (`t64` Orchestrator, `t65` Hydro
 Bench, unit, device-benchmark, and live `adb reverse` OTA/triage/scene-graph integration are all verified. What remains:
 
 1. **On-road validation of the new async / ByteTrack / lane-corridor stack:** Drive the Galaxy A55 with the `feat/jev-flywheel-model-upgrades` build (rigid centered windshield mount, `CPU XNNPACK + INT8` default) to validate `FrameAnalyzer` `LatestFrameDispatcher` FPS headroom, `CollisionEstimator.updateScored()` low-confidence track recovery, lane-corridor `isInEgoPath` gating, and `thresholds.json` weak-class sensitivity on real Indian traffic.
-2. **Real MediaPipe DMS landmark source + plate blur + MP4 muxing:**
+2. **Real MediaPipe DMS landmark source + MP4 muxing:**
    - Replace the simulated feed in `dms/FaceLandmarkSource.kt` with `tasks-vision` + `face_landmarker.task` (~3 MB) for live front-camera DDAWS.
-   - Add license-plate detection/blur alongside `FaceBlurrer` in `privacy/`.
    - Upgrade `EventRecorder.writeClip` (`rec/`) from JPEG frame sequences to MP4 muxing.
 3. **LiteRT-LM Gemma 3n narration (`narrate/`):** Wire the LiteRT-LM Kotlin binding and on-demand ~1.5 GB `.litertlm` INT4 download behind the existing `EventNarrator` prompt/context pipeline.
 4. **Commercial v2 non-IDD dataset:** Train a commercially clean YOLOv9-t on partner/non-IDD data (`training/train_v2.py --arch libreyolo`, preserving all 3 license firewall gates) and convert it with `training/export_libreyolo.py`. The file has the output the app already reads, so no new parser is needed. RF-DETR Nano was dropped because it took about 610 ms per image on the Galaxy A55.

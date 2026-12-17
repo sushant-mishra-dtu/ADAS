@@ -41,26 +41,24 @@ data class AnomalyPacket(
 )
 
 @Serializable
-data class ClipKeyframe(val file: String, val tMs: Long, val masksApplied: Int, val jpegBase64: String)
+data class ClipKeyframe(val file: String, val tMs: Long, val jpegBase64: String)
 
 @Serializable
 data class ClipUploadPayload(
     val clipId: String,
     val reason: String,
     val capturedAtEpochMs: Long,
-    val redaction: String,
     val packet: AnomalyPacket,
     val keyframes: List<ClipKeyframe>
 )
 
 @Serializable
-private data class RecordedFrame(val file: String, val tMs: Long, val masksApplied: Int)
+private data class RecordedFrame(val file: String, val tMs: Long)
 
 @Serializable
 private data class ClipManifest(
     val reason: String,
     val capturedAtEpochMs: Long,
-    val redaction: String? = null,
     val frames: List<RecordedFrame>
 )
 
@@ -86,12 +84,11 @@ private data class ActiveModel(
 )
 
 private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
-private const val REDACTION = "best-effort-face-masking"
 private val frameName = Regex("frame_[0-9]{4,}\\.jpg")
 private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
 private val modelSyncLock = Any()
 
-/** Build a payload from the recorder's frame index. An invalid or unredacted clip yields null. */
+/** Build a payload from the recorder's frame index. An invalid clip yields null. */
 internal fun buildClipUploadPayload(
     clipDir: File,
     packet: AnomalyPacket,
@@ -100,17 +97,17 @@ internal fun buildClipUploadPayload(
     val directory = clipDir.canonicalFile
     val manifest = json.decodeFromString<ClipManifest>(File(directory, "event.json").readText())
     val count = minOf(maxKeyframes, manifest.frames.size)
-    if (manifest.redaction != REDACTION || count <= 0) null else {
+    if (count <= 0) null else {
         val keyframes = List(count) { index ->
             val frameIndex = if (count == 1) 0 else
                 (index.toDouble() * (manifest.frames.lastIndex) / (count - 1)).roundToInt()
             val frame = manifest.frames[frameIndex]
-            require(frameName.matches(frame.file) && frame.masksApplied >= 0)
+            require(frameName.matches(frame.file))
             val file = File(directory, frame.file)
             require(file.canonicalFile == file && file.isFile)
-            ClipKeyframe(frame.file, frame.tMs, frame.masksApplied, Base64.encode(file.readBytes()))
+            ClipKeyframe(frame.file, frame.tMs, Base64.encode(file.readBytes()))
         }
-        ClipUploadPayload(directory.name, manifest.reason, manifest.capturedAtEpochMs, REDACTION, packet, keyframes)
+        ClipUploadPayload(directory.name, manifest.reason, manifest.capturedAtEpochMs, packet, keyframes)
     }
 } catch (_: Exception) {
     null

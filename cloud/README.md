@@ -11,7 +11,7 @@ firewall" and `training/train_v2.py` (the firewall-enforced v2 training entry).
 
 | Dir | What | Status |
 |-----|------|--------|
-| `ingestion/` | Multi-tenant anomaly + redacted clip ingestion API (`POST /ingest`, `POST /ingest/clip`, `GET /clips`, `GET /models/latest`, `GET /models/files/*`) + SQLite/JSONL data lake + B2B dashboard (stdlib only) | Verified: phone→cloud loop live; 40 committed tests (auth/tenancy/filters/storage/migration/clips/models) |
+| `ingestion/` | Multi-tenant anomaly + clip ingestion API (`POST /ingest`, `POST /ingest/clip`, `GET /clips`, `GET /models/latest`, `GET /models/files/*`) + SQLite/JSONL data lake + B2B dashboard (stdlib only) | Verified: phone→cloud loop live; 39 committed tests (auth/tenancy/filters/storage/migration/clips/models) |
 | `triage/` | TypeSafe AI Jev active-learning curator (`jev_triage.py`, stdlib client for `POST /v1/systemone` using `score`/`choice`/`noul`, code-enforced firewall blocking `box` primitives) | Verified: 11 committed mocked-transport tests (no network calls) |
 | `scene_graph/` | Anomaly packets → per-event scene graphs (ego + road users + relations + risk tag + optional Jev triage scene attributes) | Verified against the live lake; 28 committed tests; geometric edges land when bbox upload ships |
 | `vlm/` | LoRA + projection-MLP VLM fine-tuning harness (frozen backbones, adapters only) | `--smoke` passes: loss ↓ on real lake packets; 23 committed tests; real checkpoints drop in behind the same interfaces |
@@ -66,7 +66,7 @@ Server-side data flywheel to improve the phone-side `v2` detector without
 on-device backpropagation:
 
 ```
-Phone (rec/ redacted keyframes + AnomalyPacket)
+Phone (rec/ keyframes + AnomalyPacket)
    │  POST /ingest/clip
    ▼
 ingestion/server.py  ──▶  triage/jev_triage.py (TypeSafe Jev: noul/choice/score)

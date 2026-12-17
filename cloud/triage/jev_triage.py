@@ -326,7 +326,7 @@ def triage_clip(
     low_threshold: float = 0.3,
     high_threshold: float = 0.7,
 ) -> Dict[str, Any]:
-    """Run active-learning curation & scene tagging over redacted clip keyframes.
+    """Run active-learning curation & scene tagging over clip keyframes.
 
     - Scores FCW/DANGER alert authenticity (`< 0.3` false positive, `0.3..0.7`
       uncertain -> human review, `> 0.7` confirmed hazard).
@@ -335,7 +335,7 @@ def triage_clip(
     - Returns structured scene attributes for `cloud/scene_graph/annotate.py`.
     """
     if not keyframes:
-        raise ValueError("triage_clip requires at least one redacted keyframe")
+        raise ValueError("triage_clip requires at least one keyframe")
 
     dets = packet.get("detections") or []
     det_labels = sorted({str(d.get("label", "")).strip().lower() for d in dets if d.get("label")})
@@ -485,7 +485,7 @@ def triage_clip(
 
 def main() -> None:
     ap = argparse.ArgumentParser(
-        description="Run TypeSafe Jev curation/triage on a stored redacted clip directory."
+        description="Run TypeSafe Jev curation/triage on a stored clip directory."
     )
     ap.add_argument("--clip-dir", required=True, help="Directory with clip_meta.json + *.jpg")
     ap.add_argument("--out", default=None, help="Optional JSON output path")

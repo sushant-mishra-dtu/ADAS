@@ -81,7 +81,7 @@ fun HomeScreen(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text("Version ${BuildConfig.VERSION_NAME}  ·  Research build", color = c.cyan)
                     Text("ADAS uses your rear camera to detect road users and estimate closing speed. It can miss hazards and give false alerts. Stay focused on the road.")
-                    Text("Clips stay on this device. Face masking can miss people. Check recordings before sharing.")
+                    Text("Clips stay on this device. People's faces may be visible. Check recordings before sharing.")
                     Text("YOLOv8n trained on the India Driving Dataset (IDD) for non-commercial research.\nidd.insaan.iiit.ac.in", color = c.hudDim)
                 }
             },

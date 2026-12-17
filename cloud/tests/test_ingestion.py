@@ -381,13 +381,11 @@ class TestClipIngestion(IngestionTestBase):
             "clipId": "1700000000000-clip1",
             "reason": "CAR AHEAD — BRAKE!",
             "capturedAtEpochMs": 1_700_000_000_000,
-            "redaction": "best-effort-face-masking",
             "packet": _packet(deviceModel="CLIP-PHONE"),
             "keyframes": [
                 {
                     "file": "frame_0000.jpg",
                     "tMs": 100,
-                    "masksApplied": 2,
                     "jpegBase64": base64.b64encode(jpeg).decode("ascii"),
                 }
             ],
@@ -398,13 +396,6 @@ class TestClipIngestion(IngestionTestBase):
     def test_clip_upload_requires_auth(self):
         status, _ = self.req("POST", "/ingest/clip", body=self._clip_payload())
         self.assertEqual(status, 401)
-
-    def test_unredacted_clip_is_rejected(self):
-        status, body = self.req(
-            "POST", "/ingest/clip", key="k-acme", body=self._clip_payload(redaction="")
-        )
-        self.assertEqual(status, 400)
-        self.assertIn("redaction", json.loads(body)["error"])
 
     def test_path_traversal_clip_id_is_rejected(self):
         status, _ = self.req(

@@ -155,7 +155,6 @@ def init_db():
                device_model     TEXT,
                reason           TEXT,
                captured_at_ms   INTEGER,
-               redaction        TEXT,
                keyframes_count  INTEGER,
                storage_dir      TEXT,
                triage_json      TEXT,
@@ -202,15 +201,11 @@ def store(packet, tenant):
 
 
 def store_clip(payload, tenant):
-    """Persist redacted clip keyframes + accompanying AnomalyPacket, tenant-scoped.
+    """Persist clip keyframes + accompanying AnomalyPacket, tenant-scoped.
 
     Returns a dict with clip row id, anomaly row id, stored keyframe count, and
-    optional triage output. Raises ValueError on invalid or unredacted payloads.
+    optional triage output. Raises ValueError on invalid payloads.
     """
-    redaction = payload.get("redaction")
-    if not isinstance(redaction, str) or not redaction.strip():
-        raise ValueError("redaction declaration is required (unredacted clips are refused)")
-
     packet = payload.get("packet")
     if not isinstance(packet, dict):
         raise ValueError("packet must be a JSON object")
@@ -246,7 +241,6 @@ def store_clip(payload, tenant):
         decoded_frames.append({
             "file": fname,
             "tMs": kf.get("tMs"),
-            "masksApplied": kf.get("masksApplied"),
             "bytes": raw_bytes,
         })
 
@@ -260,7 +254,6 @@ def store_clip(payload, tenant):
         saved_meta_frames.append({
             "file": f["file"],
             "tMs": f["tMs"],
-            "masksApplied": f["masksApplied"],
             "bytes": len(f["bytes"]),
         })
 
@@ -277,7 +270,6 @@ def store_clip(payload, tenant):
         "tenant": safe_tenant,
         "reason": reason,
         "capturedAtEpochMs": captured_at_ms,
-        "redaction": redaction.strip(),
         "packet": packet,
         "keyframes": saved_meta_frames,
         "triage": triage_result,
@@ -290,8 +282,8 @@ def store_clip(payload, tenant):
     cur = con.execute(
         """INSERT INTO clips
            (clip_id, anomaly_id, tenant, device_model, reason, captured_at_ms,
-            redaction, keyframes_count, storage_dir, triage_json, received_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            keyframes_count, storage_dir, triage_json, received_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
         (
             safe_clip_id,
             anomaly_id,
@@ -299,7 +291,6 @@ def store_clip(payload, tenant):
             packet.get("deviceModel"),
             reason,
             captured_at_ms,
-            redaction.strip(),
             len(decoded_frames),
             clip_dir,
             json.dumps(triage_result) if triage_result is not None else None,
@@ -317,7 +308,6 @@ def store_clip(payload, tenant):
             "_anomaly_id": anomaly_id,
             "_tenant": safe_tenant,
             "_received_at": received,
-            "_redaction": redaction.strip(),
             "_keyframes": saved_meta_frames,
             "_triage": triage_result,
         }) + "\n")

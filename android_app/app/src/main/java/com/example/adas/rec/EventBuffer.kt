@@ -9,14 +9,13 @@ package com.example.adas.rec
  * ring buffer holding the last [preRollMs]; a trigger freezes that history and
  * keeps recording for a further [postRollMs], and the two together are the clip.
  *
- * Generic in the payload type: the app stores redacted JPEG bytes, the tests
+ * Generic in the payload type: the app stores JPEG bytes, the tests
  * store integers. That keeps the whole windowing/eviction/cooldown policy — the
  * part with the off-by-one risks — testable on the JVM with no camera, no codec
  * and no clock.
  *
- * This is the keystone the rest of the data loop waits on: clip upload,
- * stored-frame redaction, scene-graph geometry and real-frame VLM training are
- * all blocked on clips actually existing.
+ * This is the keystone the rest of the data loop waits on: clip upload, scene-graph
+ * geometry and real-frame VLM training are all blocked on clips actually existing.
  */
 
 /** One buffered frame with the time it was captured. */

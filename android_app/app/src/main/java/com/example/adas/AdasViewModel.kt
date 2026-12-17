@@ -1,7 +1,6 @@
 package com.example.adas
 
 import android.app.Application
-import android.graphics.RectF
 import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -120,7 +119,6 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         lastDoerOutputMs = Long.MIN_VALUE / 2
         _detections.value = emptyList()
         _objectCount.value = 0
-        _faceBoxes.value = emptyList()
         _frameAspect.value = 0f
         _fps.value = 0
         frameTimestamps.clear()
@@ -447,17 +445,6 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         refreshSpeed()
     }
 
-    // ── PII redaction (on-device face blur) ───────────────────────────────────
-    // Best-effort rectangles from the latest analyzed frame.
-
-    private val _faceBoxes = MutableStateFlow<List<RectF>>(emptyList())
-    val faceBoxes: StateFlow<List<RectF>> = _faceBoxes.asStateFlow()
-
-    fun updateFaceBoxes(id: Long, boxes: List<RectF>) {
-        if (session != id || _health.value != DetectorHealth.RUNNING) return
-        _faceBoxes.value = boxes
-    }
-
     // ── DDAWS: driver drowsiness & attention (AIS-184) ────────────────────────
     // Model-agnostic infra, same shape as the OBD wiring above: a FaceLandmarkSource
     // (front camera or the bench simulator) feeds DrowsinessAnalyzer, and the HUD
@@ -671,7 +658,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Upload already PII-redacted keyframes from a recorded clip dir on Wi-Fi. */
+    /** Upload keyframes from a recorded clip dir on Wi-Fi. */
     fun triggerClipUpload(clipDir: File, apiKey: String? = _cloudApiKey.value.ifBlank { null }) {
         val endpoint = clipUploadEndpoint
         runUpload { uploadClient.uploadClip(clipDir, buildCurrentPacket(), endpoint, apiKey) }

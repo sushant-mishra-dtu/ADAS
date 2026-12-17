@@ -27,24 +27,22 @@ class UploadModelUpgradeTest {
 
     private val packet = AnomalyPacket(timestampMs = 123, deviceModel = "test-device")
 
-    @Test fun redactedRecorderIndexSuppliesEvenlySpacedKeyframesAndMetadata() {
+    @Test fun recorderIndexSuppliesEvenlySpacedKeyframesAndMetadata() {
         val clip = files.newFolder("clip-123")
         val frames = (0..6).joinToString(",") { index ->
             val name = "frame_000$index.jpg"
             File(clip, name).writeBytes(byteArrayOf(index.toByte()))
-            """{"file":"$name","tMs":${index * 10},"masksApplied":$index}"""
+            """{"file":"$name","tMs":${index * 10}}"""
         }
         val event = File(clip, "event.json")
-        event.writeText("""{"reason":"FCW","capturedAtEpochMs":123,"redaction":"best-effort-face-masking","frames":[$frames]}""")
+        event.writeText("""{"reason":"FCW","capturedAtEpochMs":123,"frames":[$frames]}""")
         val payload = checkNotNull(buildClipUploadPayload(clip, packet))
         assertEquals("clip-123", payload.clipId)
         assertEquals("FCW", payload.reason)
         assertEquals(123L, payload.capturedAtEpochMs)
-        assertEquals("best-effort-face-masking", payload.redaction)
         assertEquals(packet, payload.packet)
         assertEquals(listOf("frame_0000.jpg", "frame_0003.jpg", "frame_0006.jpg"), payload.keyframes.map { it.file })
         assertEquals(listOf(0L, 30L, 60L), payload.keyframes.map { it.tMs })
-        assertEquals(listOf(0, 3, 6), payload.keyframes.map { it.masksApplied })
         assertEquals(listOf<Byte>(0, 3, 6), payload.keyframes.map { Base64.decode(it.jpegBase64).single() })
         assertEquals(1, buildClipUploadPayload(clip, packet, maxKeyframes = 1)?.keyframes?.size)
         assertNull(buildClipUploadPayload(clip, packet, maxKeyframes = 0))
@@ -68,16 +66,14 @@ class UploadModelUpgradeTest {
         }
     }
 
-    @Test fun clipBuilderRejectsMissingRedactionAndUnsafeIndexedFiles() {
+    @Test fun clipBuilderRejectsUnsafeIndexedFiles() {
         val clip = files.newFolder("clip")
         File(clip, "frame_0000.jpg").writeBytes(byteArrayOf(1))
         val event = File(clip, "event.json")
-        val frame = """"frames":[{"file":"frame_0000.jpg","tMs":0,"masksApplied":0}]"""
+        val frame = """"frames":[{"file":"frame_0000.jpg","tMs":0}]"""
         event.writeText("""{"reason":"FCW","capturedAtEpochMs":123,$frame}""")
-        assertNull(buildClipUploadPayload(clip, packet))
-        event.writeText("""{"reason":"FCW","capturedAtEpochMs":123,"redaction":"none",$frame}""")
-        assertNull(buildClipUploadPayload(clip, packet))
-        event.writeText("""{"reason":"FCW","capturedAtEpochMs":123,"redaction":"best-effort-face-masking",${frame.replace("frame_", "../frame_")}}""")
+        assertEquals(1, buildClipUploadPayload(clip, packet)?.keyframes?.size)
+        event.writeText("""{"reason":"FCW","capturedAtEpochMs":123,${frame.replace("frame_", "../frame_")}}""")
         assertNull(buildClipUploadPayload(clip, packet))
     }
 

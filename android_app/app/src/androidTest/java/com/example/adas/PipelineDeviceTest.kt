@@ -5,7 +5,6 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.graphics.RectF
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.example.adas.eventlog.EventLogLoadResult
@@ -110,17 +109,14 @@ class PipelineDeviceTest {
             bitmap.recycle()
         }
 
-        // 2. Live redacted road-clip upload: pick a current-schema redacted clip from filesDir/events/ -> POST /ingest/clip
+        // 2. Live road-clip upload: pick the newest clip from filesDir/events/ -> POST /ingest/clip
         val eventsDir = File(context.filesDir, "events")
         val clipDir = eventsDir.listFiles()
             ?.sortedByDescending { it.lastModified() }
             ?.firstOrNull {
-                it.isDirectory && !it.name.startsWith(".") &&
-                    File(it, "event.json").let { mf ->
-                        mf.isFile && mf.readText().contains("best-effort-face-masking")
-                    }
+                it.isDirectory && !it.name.startsWith(".") && File(it, "event.json").isFile
             }
-        assertTrue("No redacted clip found in ${eventsDir.absolutePath}", clipDir != null)
+        assertTrue("No clip found in ${eventsDir.absolutePath}", clipDir != null)
         val packet = AnomalyPacket(
             timestampMs = System.currentTimeMillis(),
             deviceModel = android.os.Build.MODEL,
@@ -131,24 +127,25 @@ class PipelineDeviceTest {
             client.uploadClip(clipDir!!, packet, "$baseUrl/ingest", apiKey, maxKeyframes = 3)
         }
         assertTrue("Clip upload failed for ${clipDir!!.name}", uploaded)
-        android.util.Log.i("AdasFlywheel", "Uploaded real redacted clip=${clipDir.name} to $baseUrl/ingest/clip")
+        android.util.Log.i("AdasFlywheel", "Uploaded real clip=${clipDir.name} to $baseUrl/ingest/clip")
     }
 
-    @Test fun recordedClipContainsOnlyMaskedFramesFromItsOwnSession() {
+    @Test fun recordedClipContainsOnlyFramesFromItsOwnSession() {
         val dir = File(context.cacheDir, "test-${UUID.randomUUID()}")
         val isolated = object : ContextWrapper(context) {
             override fun getFilesDir(): File = dir
         }
         val recorder = EventRecorder(isolated)
         val bitmap = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(Color.WHITE)
         try {
             val now = SystemClock.elapsedRealtime()
             recorder.begin(1)
             recorder.end(1, now)
             recorder.begin(2)
-            recorder.offerFrame(1, bitmap, emptyList(), now)
-            recorder.offerFrame(2, bitmap, listOf(RectF(0.2f, 0.2f, 0.8f, 0.8f)), now)
+            bitmap.eraseColor(Color.BLACK)
+            recorder.offerFrame(1, bitmap, now)
+            bitmap.eraseColor(Color.WHITE)
+            recorder.offerFrame(2, bitmap, now)
             recorder.toggleManual(now)
             recorder.toggleManual(now + 1)
             val result = runBlocking {
@@ -159,8 +156,7 @@ class PipelineDeviceTest {
             val frame = log.events.single().frames.single()
             val saved = BitmapFactory.decodeFile(frame.file.absolutePath)!!
             assertEquals(640, saved.width)
-            assertTrue(Color.red(saved.getPixel(320, 240)) < 10)
-            assertTrue(Color.red(saved.getPixel(10, 10)) > 240)
+            assertTrue(Color.red(saved.getPixel(320, 240)) > 240)
             saved.recycle()
         } finally {
             recorder.close()

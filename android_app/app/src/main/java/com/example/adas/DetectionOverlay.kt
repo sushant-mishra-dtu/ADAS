@@ -1,6 +1,5 @@
 package com.example.adas
 
-import android.graphics.RectF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -10,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextMeasurer
@@ -36,7 +34,6 @@ fun DetectionOverlay(
     val colors = com.example.adas.theme.DarkAdasColors
     val textMeasurer = rememberTextMeasurer()
     val frameAspect by viewModel.frameAspect.collectAsState()
-    val faceBoxes by viewModel.faceBoxes.collectAsState()
 
     Canvas(modifier = modifier.fillMaxSize()) {
         // ── Compute the FIT_CENTER content rect for the camera frame ───────────
@@ -62,68 +59,7 @@ fun DetectionOverlay(
         detections.forEach { detection ->
             drawDetection(detection, content, textMeasurer, colors)
         }
-
-        // ── PII face redaction (on-device) ─────────────────────────────────────
-        // Best-effort masks from the latest analyzed frame.
-        faceBoxes.forEach { box ->
-            drawFaceRedaction(box, content, textMeasurer)
-        }
     }
-}
-
-/** Cover a detected face with an opaque, pixelated redaction box + "PII" tag. */
-private fun DrawScope.drawFaceRedaction(
-    box: RectF,
-    content: Rect,
-    textMeasurer: TextMeasurer
-) {
-    val left   = content.left + box.left   * content.width
-    val top    = content.top  + box.top    * content.height
-    val right  = content.left + box.right  * content.width
-    val bottom = content.top  + box.bottom * content.height
-    val w = right - left
-    val h = bottom - top
-    if (w <= 0f || h <= 0f) return
-
-    // Opaque base so nothing shows through.
-    drawRect(color = Color.Black, topLeft = Offset(left, top), size = Size(w, h))
-
-    // Mosaic/pixelation hint.
-    val cell = (minOf(w, h) / 6f).coerceAtLeast(6f)
-    var y = top; var row = 0
-    while (y < bottom) {
-        var x = left; var col = 0
-        while (x < right) {
-            val a = if ((row + col) % 2 == 0) 0.10f else 0.22f
-            drawRect(
-                color = Color.White.copy(alpha = a),
-                topLeft = Offset(x, y),
-                size = Size(minOf(cell, right - x), minOf(cell, bottom - y))
-            )
-            x += cell; col++
-        }
-        y += cell; row++
-    }
-
-    // Border + tag.
-    drawRect(
-        color = Color.White.copy(alpha = 0.5f),
-        topLeft = Offset(left, top),
-        size = Size(w, h),
-        style = Stroke(width = 1.5.dp.toPx())
-    )
-    val style = TextStyle(
-        color = Color.White,
-        fontSize = 8.sp,
-        fontWeight = FontWeight.Bold,
-        fontFamily = FontFamily.SansSerif
-    )
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "PII",
-        style = style,
-        topLeft = Offset(left + 3.dp.toPx(), top + 3.dp.toPx())
-    )
 }
 
 private fun DrawScope.drawDetection(

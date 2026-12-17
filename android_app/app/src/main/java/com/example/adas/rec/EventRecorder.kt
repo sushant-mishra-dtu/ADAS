@@ -3,8 +3,6 @@ package com.example.adas.rec
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Log
@@ -32,8 +30,7 @@ class EventRecorder(context: Context) {
         val lastError: String? = null
     )
 
-    private data class Frame(val jpeg: ByteArray, val masks: Int)
-    private val buffer = EventBuffer<Frame>()
+    private val buffer = EventBuffer<ByteArray>()
     private val events = File(context.filesDir, "events")
     private val _state = MutableStateFlow(RecorderState())
     val state = _state.asStateFlow()
@@ -65,9 +62,9 @@ class EventRecorder(context: Context) {
         if (activeSession != null) publish(buffer.toggleManual(now))
     }
 
-    fun offerFrame(session: Long, bitmap: Bitmap, boxes: List<RectF>, time: Long) {
+    fun offerFrame(session: Long, bitmap: Bitmap, time: Long) {
         val frame = try {
-            Frame(encode(bitmap, boxes), boxes.size)
+            encode(bitmap)
         } catch (e: Exception) {
             Log.w("EventRecorder", "Frame dropped", e)
             frameUnavailable(session)
@@ -86,7 +83,7 @@ class EventRecorder(context: Context) {
         }
     }
 
-    private fun publish(clip: Clip<Frame>?) {
+    private fun publish(clip: Clip<ByteArray>?) {
         _state.update { it.copy(isRecording = buffer.isRecording) }
         if (clip == null) return
         if (clip.frames.isEmpty()) {
@@ -113,19 +110,13 @@ class EventRecorder(context: Context) {
         }
     }
 
-    private val mask = Paint().apply { color = Color.BLACK }
-
-    private fun encode(source: Bitmap, boxes: List<RectF>): ByteArray {
+    private fun encode(source: Bitmap): ByteArray {
         val scale = minOf(1f, 640f / maxOf(source.width, source.height))
         val w = (source.width * scale).roundToInt().coerceAtLeast(1)
         val h = (source.height * scale).roundToInt().coerceAtLeast(1)
         val working = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
-            val canvas = Canvas(working)
-            canvas.drawBitmap(source, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), null)
-            for (box in boxes) {
-                canvas.drawRect(box.left*w, box.top*h, box.right*w, box.bottom*h, mask)
-            }
+            Canvas(working).drawBitmap(source, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), null)
             return ByteArrayOutputStream().use {
                 check(working.compress(Bitmap.CompressFormat.JPEG, 70, it))
                 it.toByteArray()
@@ -137,10 +128,10 @@ class EventRecorder(context: Context) {
 
     private class LowStorage : java.io.IOException()
 
-    private fun persist(clip: Clip<Frame>, epoch: Long) {
+    private fun persist(clip: Clip<ByteArray>, epoch: Long) {
         check(events.isDirectory || events.mkdirs())
         // Preserve existing evidence when space is low. Never evict a saved clip automatically.
-        val bytes = clip.frames.sumOf { it.payload.jpeg.size.toLong() }
+        val bytes = clip.frames.sumOf { it.payload.size.toLong() }
         if (events.usableSpace < bytes + 64L * 1024 * 1024) throw LowStorage()
         val id = "$epoch-${UUID.randomUUID()}"
         val temp = File(events, ".$id")
@@ -149,9 +140,8 @@ class EventRecorder(context: Context) {
             val index = JSONArray()
             clip.frames.forEachIndexed { i, frame ->
                 val name = "frame_%04d.jpg".format(Locale.ROOT, i)
-                File(temp, name).writeBytes(frame.payload.jpeg)
-                index.put(JSONObject().put("file", name).put("tMs", frame.tMs)
-                    .put("masksApplied", frame.payload.masks))
+                File(temp, name).writeBytes(frame.payload)
+                index.put(JSONObject().put("file", name).put("tMs", frame.tMs))
             }
             val manifest = JSONObject()
                 .put("reason", clip.reason)
@@ -159,7 +149,6 @@ class EventRecorder(context: Context) {
                 .put("capturedAtEpochMs", epoch)
                 .put("frameCount", clip.frameCount)
                 .put("durationMs", clip.durationMs)
-                .put("redaction", "best-effort-face-masking")
                 .put("format", "jpeg-sequence")
                 .put("frames", index)
             File(temp, "event.json").writeText(manifest.toString())

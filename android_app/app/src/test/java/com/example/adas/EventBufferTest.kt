@@ -12,7 +12,7 @@ import org.junit.Test
 /**
  * Event-recorder ring buffer tests.
  *
- * Frames are plain integers here; on device they are redacted JPEG bytes. Time is
+ * Frames are plain integers here; on device they are JPEG bytes. Time is
  * passed in explicitly, so every windowing and cooldown boundary is exercised
  * deterministically.
  */

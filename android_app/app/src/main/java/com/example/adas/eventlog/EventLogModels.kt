@@ -51,7 +51,6 @@ data class SavedEvent(
     val durationMs: Long,
     val frameCount: Int,
     val manifestFrameCount: Int,
-    val redacted: Boolean,
     val format: String,
     val frames: List<SavedEventFrame>
 )
@@ -74,7 +73,6 @@ internal data class RawEventManifest(
     val capturedAtEpochMs: Long? = null,
     val frameCount: Int? = null,
     val durationMs: Long? = null,
-    val redacted: Boolean? = null,
     val format: String? = null,
     val frames: List<RawEventFrame?>? = null
 )
@@ -253,7 +251,6 @@ object EventLogRepository {
                 durationMs = durationMs,
                 frameCount = effectiveCount,
                 manifestFrameCount = manifestCount,
-                redacted = raw.redacted ?: false,
                 format = raw.format?.takeIf { it.isNotBlank() } ?: "jpeg-sequence",
                 frames = frames
             )
