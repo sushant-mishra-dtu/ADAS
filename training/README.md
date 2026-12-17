@@ -206,5 +206,5 @@ pads them, so the app and the export would both have to change.
 
 The exported file was also run inside the app's `InferenceEngine` on the Galaxy A55, with the stock
 80-class weights. On 85 photos it took 24 ms per photo including preprocessing and NMS, against 18 ms
-for the current model, and found the same objects as on a PC apart from borderline ones. None of this
-measures accuracy on Indian roads.
+for the current model, and repeated 237 of the 243 objects found on a PC. None of this measures
+accuracy on Indian roads.
