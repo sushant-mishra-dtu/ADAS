@@ -181,25 +181,30 @@ image on this phone, so it is not a model for live use there.
 ## Why YOLOv9-t
 
 The models in reach were then scored at the app's 320 px on 4,900 COCO val2017 photos, with the
-stock weights. "INT8" has INT8 convolutions and float box decoding, as `export_libreyolo.py` makes it.
+stock weights. Phone times are for the same INT8 files, as in the previous section.
 
-| Model | AP, FP32 | AP, INT8 | Road users, FP32 | Road users, INT8 |
-|---|---|---|---|---|
-| YOLOv9-t | 29.0 | 25.5 | 31.8 | 28.6 |
-| PicoDet-L | 27.1 | 26.3 | 30.3 | 30.2 |
-| YOLOv8n | 28.5 | 25.6 | 31.8 | 28.4 |
-| RTMDet-tiny | 29.3 | 14.2 | 31.3 | 16.7 |
+| Model | AP, FP32 | AP, INT8 | Road users, FP32 | Road users, INT8 | Phone, INT8 |
+|---|---|---|---|---|---|
+| **YOLOv9-t, `export_libreyolo.py`** | 29.0 | **28.2** | 31.8 | **31.1** | 23 ms |
+| YOLOv9-t, plain INT8 | 29.0 | 25.5 | 31.8 | 28.6 | 22 ms |
+| PicoDet-L, plain INT8 | 27.1 | 26.3 | 30.3 | 30.2 | 29 ms |
+| YOLOv8n, plain INT8 | 28.5 | 25.6 | 31.8 | 28.4 | 18 ms |
+| RTMDet-tiny, plain INT8 | 29.3 | 14.2 | 31.3 | 16.7 | not timed |
 
 Road users are person, bicycle, car, motorcycle, bus and truck. To check the
 script, the same models were scored at 640 px: YOLOv9-t 38.3 and YOLOv8n 37.3 equal their published
 scores, while PicoDet-L 40.6 and RTMDet-tiny 40.1 are 0.3 and 1.0 below theirs.
 
-Float decoding is also faster for YOLOv9-t. On the same phone, with the stock 80-class weights and
-three runs each, the files scored here took 22 ms (YOLOv9-t), 29 ms (PicoDet-L) and 18 ms (YOLOv8n),
-against 17 ms for the app's current model. The times in the previous section are for models converted
-entirely to INT8. The YOLOv9-t file has not been run inside the app yet, and none of this measures
-accuracy on Indian roads.
+"Plain INT8" has INT8 convolutions and float box decoding. For YOLOv9-t that was not enough: values
+in its last class layers reach about 480, so a fixed INT8 range turned a score of 0.95 into 0.50.
+`export_libreyolo.py` lets those layers choose their range per image. The other models might gain
+from similar care, which was not tried.
 
 YOLOv9-t is as accurate as YOLOv8n without the AGPL licence, and fits the app as it is. PicoDet-L is
-slightly better in INT8, but it stretches photos to a square where the app pads them, so the app and
-the export would both have to change. It is the one to try next if YOLOv9-t is not accurate enough.
+the one to try next if it is not accurate enough, but it stretches photos to a square where the app
+pads them, so the app and the export would both have to change.
+
+The exported file was also run inside the app's `InferenceEngine` on the Galaxy A55, with the stock
+80-class weights. On 85 photos it took 24 ms per photo including preprocessing and NMS, against 18 ms
+for the current model, and found the same objects as on a PC apart from borderline ones. None of this
+measures accuracy on Indian roads.
