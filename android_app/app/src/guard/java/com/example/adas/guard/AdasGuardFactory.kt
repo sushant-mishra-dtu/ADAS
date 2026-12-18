@@ -47,6 +47,7 @@ import com.adasguard.guard.ui.GuardScreen
 import com.adasguard.guard.ui.GuardScreenModel
 import com.adasguard.guard.ui.StateIcon
 import com.adasguard.guard.ui.reasonLabel
+import com.adasguard.protocol.GuardFault
 import com.adasguard.protocol.GuardState
 import com.example.adas.theme.HudFontFamily
 import kotlinx.coroutines.CoroutineScope
@@ -155,8 +156,13 @@ private fun verdictOf(t: Trust, simulated: Boolean): GuardVerdict = when (t) {
         score = t.status.score,
         reasons = t.status.reasonList.map(::reasonLabel),
         simulated = simulated,
+        cabinTempC = t.status.tempC.toFloat().takeIf { cabinAirValid(t.status.faultList) },
+        cabinRhPct = t.status.rhPct.toFloat().takeIf { cabinAirValid(t.status.faultList) },
     )
 }
+
+private fun cabinAirValid(faults: List<GuardFault>): Boolean =
+    faults.none { it == GuardFault.ENV_COMM || it == GuardFault.ENV_RANGE || it == GuardFault.ENV_STALE }
 
 /** Small HUD pill: status color + icon + label (never color alone); grey hatch when stale. */
 @Composable

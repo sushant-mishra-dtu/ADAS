@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import com.example.adas.camcheck.GrayFrame
 import com.example.adas.lane.LaneDetector
 import com.example.adas.rec.EventRecorder
 import java.util.concurrent.Executor
@@ -112,6 +113,7 @@ class FrameAnalyzer @JvmOverloads constructor(
 
     private val lanes = LaneDetector()
     private val rotateMatrix = Matrix()
+    private val checkPixels by lazy { IntArray(CHECK_W * CHECK_H) }
     private var count = 0L
     private var reportedError = false
 
@@ -184,8 +186,27 @@ class FrameAnalyzer @JvmOverloads constructor(
             main.execute { viewModel.updateLane(session, lane.first, lane.second) }
         }
 
+        // After the detections are on their way, so that this check never holds a warning back.
+        if (viewModel.cameraCheckOn) {
+            cameraGrid(bitmap)?.let { grid -> main.execute { viewModel.onCameraGrid(session, grid, now) } }
+        }
+
         // Hand off exclusive bitmap ownership to the background recorder worker.
         recorderDispatcher.submit(RecorderFrame(bitmap, now))
+    }
+
+    /** Small grayscale copy for the camera check; null if it cannot be made. */
+    private fun cameraGrid(bitmap: Bitmap): GrayFrame? = try {
+        val small = Bitmap.createScaledBitmap(bitmap, CHECK_W, CHECK_H, true)
+        try {
+            small.getPixels(checkPixels, 0, CHECK_W, 0, 0, CHECK_W, CHECK_H)
+        } finally {
+            if (small !== bitmap) small.recycle()
+        }
+        GrayFrame.fromArgb(checkPixels, CHECK_W, CHECK_H)
+    } catch (e: Exception) {
+        Log.w("FrameAnalyzer", "Camera check skipped", e)
+        null
     }
 
     private fun recordFrame(frame: RecorderFrame) {
@@ -207,5 +228,10 @@ class FrameAnalyzer @JvmOverloads constructor(
         if (!reportedError) Log.e("FrameAnalyzer", "Detection unavailable", error)
         reportedError = true
         main.execute { viewModel.cameraFailed(session) }
+    }
+
+    private companion object {
+        const val CHECK_W = 160
+        const val CHECK_H = 120
     }
 }

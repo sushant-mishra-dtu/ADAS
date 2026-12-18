@@ -47,7 +47,10 @@ internal suspend fun playWarnings(context: Context, model: AdasViewModel) = coro
             val warning = model.currentWarning()
             val now = SystemClock.elapsedRealtime()
             if (cadence.shouldSpeak(warning, now) && warning != null) {
-                val result = speaker.speak(warning.text, TextToSpeech.QUEUE_FLUSH, null, "adas-warning")
+                // Only the words grow. The cadence never sees this, so no warning is held back by it.
+                val text = if (model.throttleStillPressed && !warning.simulated) warning.text + THROTTLE_SPEECH
+                    else warning.text
+                val result = speaker.speak(text, TextToSpeech.QUEUE_FLUSH, null, "adas-warning")
                 if (result == TextToSpeech.ERROR) {
                     Log.w("WarningSpeech", "Speech request failed")
                     cadence.speechFailed(now)

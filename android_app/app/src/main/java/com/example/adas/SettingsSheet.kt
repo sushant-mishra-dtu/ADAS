@@ -120,6 +120,7 @@ internal fun SettingsContent(viewModel: AdasViewModel, onDismiss: () -> Unit) {
                 )
             }
             SettingsGroup { ObdTelemetrySection(viewModel) }
+            SettingsGroup { ObdFeatureSection(viewModel) }
             SettingsGroup { DriverMonitoringSection(viewModel) }
             SettingsGroup {
                 SettingsSectionHeader("Detection")
@@ -614,6 +615,27 @@ private fun SettingsSwitchRow(
                 uncheckedTrackColor = AdasTheme.colors.hudDim.copy(alpha = 0.2f)
             )
         )
+    }
+}
+
+/** One switch per OBD feature, all off by default. */
+@Composable
+private fun ObdFeatureSection(viewModel: AdasViewModel) {
+    val enabled by viewModel.obdFeatures.collectAsState()
+    SettingsSectionHeader("Car data features · Experimental")
+    ObdFeature.entries.forEach { feature ->
+        Spacer(Modifier.height(10.dp))
+        SettingsSwitchRow(feature.title, feature.description, feature in enabled) {
+            viewModel.setObdFeature(feature, it)
+        }
+    }
+    val obdState by viewModel.obdConnectionState.collectAsState()
+    if (needsSlowCarData(enabled) && obdState == ObdConnectionState.CONNECTED) {
+        val sample by viewModel.carSample.collectAsState()
+        val simulated by viewModel.isObdSimulated.collectAsState()
+        Spacer(Modifier.height(10.dp))
+        Text(carReadings(sample, simulated), fontFamily = HudFontFamily, fontSize = 13.sp,
+            color = if (simulated) AdasTheme.colors.amber else AdasTheme.colors.cyan)
     }
 }
 
