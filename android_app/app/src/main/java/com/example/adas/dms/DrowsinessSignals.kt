@@ -13,7 +13,7 @@ import kotlin.math.hypot
  *
  * MODEL-AGNOSTIC / LICENSE FIREWALL: nothing here touches [com.example.adas.InferenceEngine],
  * the v1 IDD detector, or the IDD dataset. It consumes face landmarks from the
- * *front* camera only. Like `obd/`, `geo/`, `upload/` and `privacy/`, it is
+ * *front* camera only. Like `obd/`, `geo/` and `upload/`, it is
  * infrastructure that stays commercially shippable regardless of which detector
  * the rear camera runs.
  *

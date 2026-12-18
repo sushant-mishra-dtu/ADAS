@@ -2,134 +2,210 @@ package com.example.adas
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.graphics.RectF
+import android.os.SystemClock
+import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.example.adas.lane.LaneDetector
-import com.example.adas.lane.LaneLine
-import com.example.adas.privacy.FaceBlurrer
-import java.io.Closeable
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.example.adas.rec.EventRecorder
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * CameraX [ImageAnalysis.Analyzer] that extracts frames from the camera pipeline
- * and passes them to the [InferenceEngine] on a background coroutine.
+ * Single-slot drop-oldest dispatcher backed by a single-thread [executor].
  *
- * Results are delivered via the [onResults] callback on the **main** thread,
- * ready to drive a recomposition of the overlay.
- *
- * ── Orientation fix ─────────────────────────────────────────────────────────
- * The raw analysis buffer is in sensor orientation. We apply
- * [ImageProxy.getImageInfo].rotationDegrees so inference runs on an upright
- * frame that matches what the preview displays (a model trained on upright road
- * images cannot recognize a sideways autorickshaw). The upright frame's aspect
- * ratio is reported via [onFrameAspect] so the overlay can map boxes into the
- * letterboxed (FIT_CENTER) preview rect.
+ * When a new item arrives while the worker is busy and an unstarted item is waiting,
+ * the waiting item is displaced immediately and handed to [onDrop] on the caller thread.
+ * Ownership is transferred atomically via [pending] so each submitted item is passed to
+ * either [onProcess] or [onDrop] exactly once.
  */
-class FrameAnalyzer(
-    private val engine: InferenceEngine,
-    private val onResults: (List<Detection>) -> Unit,
-    private val onFrameAspect: (Float) -> Unit = {},
-    private val onFaces: (List<RectF>) -> Unit = {},
-    private val enableFaceBlur: Boolean = true,
-    /**
-     * Upright frame plus its best-known face boxes, delivered on the **analysis
-     * thread** so the event recorder can redact and compress off the main thread.
-     */
-    private val onFrameForRecording: (Bitmap, List<RectF>) -> Unit = { _, _ -> },
-    /** Fitted lane boundaries (left, right); either may be null. Main thread. */
-    private val onLane: (LaneLine?, LaneLine?) -> Unit = { _, _ -> },
-    private val enableLaneDetection: Boolean = true
-) : ImageAnalysis.Analyzer, Closeable {
+internal class LatestFrameDispatcher<T : Any>(
+    private val executor: ExecutorService,
+    private val onProcess: (T) -> Unit,
+    private val onDrop: (T) -> Unit = {}
+) {
+    private val pending = AtomicReference<T?>(null)
+    private val scheduled = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
 
-    // A supervised scope so one failed frame doesn't cancel the entire pipeline
-    private val analyzerJob: Job = SupervisorJob()
-    private val analyzerScope = CoroutineScope(analyzerJob + Dispatchers.Default)
-    private var pendingJob: Job? = null
-
-    // Report aspect ratio only when it changes (avoids spamming state updates)
-    private var lastReportedAspect: Float = 0f
-
-    // On-device PII face redaction (runs on the same upright frame as inference,
-    // every other frame to spare the CPU budget).
-    private val faceBlurrer = FaceBlurrer()
-    private var frameCount = 0L
-
-    // Most recent face detection, reused on frames where face detection was skipped.
-    @Volatile
-    private var lastFaces: List<RectF> = emptyList()
-
-    // Lane departure warning (AIS-188): classical CV, no model, no licence.
-    private val laneDetector = LaneDetector()
-
-    override fun analyze(image: ImageProxy) {
-        if (pendingJob?.isActive == true) {
-            image.close()
-            return
+    /** Enqueues [item] for processing, dropping any older unstarted item. */
+    fun submit(item: T): Boolean {
+        if (closed.get()) {
+            onDrop(item)
+            return false
         }
-
-        val rotation = image.imageInfo.rotationDegrees
-
-        // toBitmap() returns the raw (sensor-oriented) buffer. Rotate it to the
-        // display orientation so inference sees an upright frame.
-        val bitmap: Bitmap? = try {
-            val raw = image.toBitmap()
-            if (rotation != 0) {
-                val m = Matrix().apply { postRotate(rotation.toFloat()) }
-                Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
-            } else {
-                raw
-            }
-        } catch (e: Exception) {
-            null
-        } finally {
-            image.close()
+        val displaced = pending.getAndSet(item)
+        if (displaced != null) {
+            onDrop(displaced)
         }
+        if (closed.get()) {
+            pending.getAndSet(null)?.let(onDrop)
+            return false
+        }
+        scheduleDrain()
+        return true
+    }
 
-        if (bitmap != null) {
-            val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-            if (aspect != lastReportedAspect) {
-                lastReportedAspect = aspect
-                onFrameAspect(aspect)
-            }
-            val doFaces = enableFaceBlur && (frameCount % 2 == 0L)
-            val doLanes = enableLaneDetection && (frameCount % 3 == 0L)
-            frameCount++
-            pendingJob = analyzerScope.launch {
-                val results = engine.detect(bitmap)
-                val faces = if (doFaces) faceBlurrer.detect(bitmap) else null
-                if (faces != null) lastFaces = faces
-
-                // Recording happens here, on the analysis thread, and uses the most
-                // recent face boxes even on frames where detection was skipped —
-                // a slightly stale redaction box is far better than none.
-                onFrameForRecording(bitmap, lastFaces)
-
-                // Lane detection every third frame: it is pure CPU pixel work
-                // sharing a thread with inference, and lane geometry changes far
-                // more slowly than the objects in front of the vehicle.
-                val lane = if (doLanes) {
-                    val (l, r) = laneDetector.detect(bitmap)
-                    if (laneDetector.isPlausibleLane(l, r)) l to r else l to null
-                } else null
-
-                withContext(Dispatchers.Main) {
-                    onResults(results)
-                    if (faces != null) onFaces(faces)
-                    lane?.let { (l, r) -> onLane(l, r) }
-                }
+    private fun scheduleDrain() {
+        if (scheduled.compareAndSet(false, true)) {
+            try {
+                executor.execute(::drainLoop)
+            } catch (_: RejectedExecutionException) {
+                scheduled.set(false)
+                pending.getAndSet(null)?.let(onDrop)
             }
         }
     }
 
-    override fun close() {
-        analyzerScope.cancel()
+    private fun drainLoop() {
+        try {
+            while (!closed.get()) {
+                val item = pending.getAndSet(null) ?: break
+                try {
+                    onProcess(item)
+                } catch (_: Throwable) {
+                    // Caller handles/logs processing errors; keep the drain worker alive.
+                }
+            }
+        } finally {
+            scheduled.set(false)
+            if (!closed.get() && pending.get() != null) {
+                scheduleDrain()
+            } else if (closed.get()) {
+                pending.getAndSet(null)?.let(onDrop)
+            }
+        }
+    }
+
+    /** Drops any unstarted pending frame and shuts down the underlying [executor]. */
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        pending.getAndSet(null)?.let(onDrop)
+        executor.shutdown()
+    }
+}
+
+/**
+ * CameraX frame analyzer.
+ *
+ * Object detection and lane sampling run on CameraX's analysis executor (which uses
+ * `KEEP_ONLY_LATEST`), while [EventRecorder] encoding runs asynchronously on a dedicated
+ * single-thread worker with drop-oldest backpressure so JPEG compression never stalls
+ * [InferenceEngine.detect].
+ */
+class FrameAnalyzer @JvmOverloads constructor(
+    private val engine: InferenceEngine,
+    private val session: Long,
+    private val recorder: EventRecorder,
+    private val main: Executor,
+    private val viewModel: AdasViewModel,
+    recorderExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "adas-recorder").apply { isDaemon = true }
+    }
+) : ImageAnalysis.Analyzer {
+
+    private data class RecorderFrame(val bitmap: Bitmap, val timestampMs: Long)
+
+    private val lanes = LaneDetector()
+    private val rotateMatrix = Matrix()
+    private var count = 0L
+    private var reportedError = false
+
+    private val recorderDispatcher = LatestFrameDispatcher<RecorderFrame>(
+        executor = recorderExecutor,
+        onProcess = ::recordFrame,
+        onDrop = { dropped ->
+            if (!dropped.bitmap.isRecycled) {
+                dropped.bitmap.recycle()
+            }
+        }
+    )
+
+    override fun analyze(image: ImageProxy) {
+        val now = SystemClock.elapsedRealtime()
+        var bitmap: Bitmap? = null
+        val batch: DetectionBatch
+        try {
+            bitmap = try {
+                val rotation = image.imageInfo.rotationDegrees
+                val raw = image.toBitmap()
+                if (rotation == 0) {
+                    raw
+                } else {
+                    rotateMatrix.reset()
+                    rotateMatrix.postRotate(rotation.toFloat())
+                    val rotated = Bitmap.createBitmap(
+                        raw, 0, 0, raw.width, raw.height, rotateMatrix, true
+                    )
+                    if (rotated !== raw && !raw.isRecycled) {
+                        raw.recycle()
+                    }
+                    rotated
+                }
+            } finally {
+                image.close()
+            }
+            batch = engine.detectWithLowConfidence(bitmap)
+            reportedError = false
+        } catch (e: Exception) {
+            if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+            return failed(e)
+        } catch (e: LinkageError) {
+            if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+            return failed(e)
+        }
+
+        val results = batch.high
+        val aspect = bitmap.width.toFloat() / bitmap.height
+        val info = AdasViewModel.InferenceRuntimeInfo(
+            modelVersion = engine.activeModelVersion,
+            accelerator = engine.activeAccelerator,
+            isQuantized = engine.isQuantizedModel,
+            inputWidth = engine.activeInputWidth,
+            inputHeight = engine.activeInputHeight,
+            avgInferenceMs = engine.rollingAvgInferenceMs
+        )
+        main.execute {
+            viewModel.updateInferenceInfo(session, info)
+            viewModel.onDetection(session, now, aspect, results, batch.low)
+        }
+        if (count++ % 3 == 0L) {
+            val lane = try {
+                val (left, right) = lanes.detect(bitmap)
+                left to right.takeIf { lanes.isPlausibleLane(left, right) }
+            } catch (e: Exception) {
+                Log.w("FrameAnalyzer", "Lane analysis failed", e)
+                null to null
+            }
+            main.execute { viewModel.updateLane(session, lane.first, lane.second) }
+        }
+
+        // Hand off exclusive bitmap ownership to the background recorder worker.
+        recorderDispatcher.submit(RecorderFrame(bitmap, now))
+    }
+
+    private fun recordFrame(frame: RecorderFrame) {
+        try {
+            recorder.offerFrame(session, frame.bitmap, frame.timestampMs)
+        } finally {
+            if (!frame.bitmap.isRecycled) {
+                frame.bitmap.recycle()
+            }
+        }
+    }
+
+    /** Drops any queued frame and shuts down the recorder worker cleanly. */
+    fun close() {
+        recorderDispatcher.close()
+    }
+
+    private fun failed(error: Throwable) {
+        if (!reportedError) Log.e("FrameAnalyzer", "Detection unavailable", error)
+        reportedError = true
+        main.execute { viewModel.cameraFailed(session) }
     }
 }

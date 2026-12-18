@@ -86,7 +86,7 @@ flowchart TB
         CAM["Rear Camera\nMIPI Sensor"]:::camera
         CX["CameraX\nImageAnalysis"]:::camera
         FA["FrameAnalyzer\nBackground Coroutine"]:::camera
-        IE["InferenceEngine\nTFLite INT8 · YOLOv8n @ 320px"]:::ml
+        IE["InferenceEngine\nTFLite INT8 · YOLOv9-t @ 320px"]:::ml
         DET["Detection Results\nlabel · confidence · boundingBox"]:::ml
         OV["DetectionOverlay\nCompose Canvas · Transparent"]:::overlay
         PV["PreviewView\nFull-Screen Camera Feed"]:::camera
@@ -346,7 +346,7 @@ yolo export model=yolov8n.pt format=tflite imgsz=320 int8=True
 ### Step 2 — Add to Assets
 
 ```
-android_app/app/src/main/assets/yolov8n.tflite
+android_app/app/src/main/assets/adas_v2_int8.tflite
 ```
 
 ### Step 3 — Uncomment Interpreter Code
@@ -355,7 +355,7 @@ In [`InferenceEngine.kt`](android_app/app/src/main/java/com/example/adas/Inferen
 
 ```kotlin
 // 1. Load model
-val model = FileUtil.loadMappedFile(context, "yolov8n.tflite")
+val model = FileUtil.loadMappedFile(context, "adas_v2_int8.tflite")
 val options = Interpreter.Options().apply { numThreads = 4 }
 val interpreter = Interpreter(model, options)
 
@@ -439,15 +439,17 @@ val interpreter = Interpreter(model, options)
   - [x] Selective Wi-Fi / LTE upload to cloud ingestion API — Wi-Fi-gated JSON
         `AnomalyPacket` POST; **verified end-to-end** against `cloud/ingestion`
         (metadata-only for now; clip bytes land once REC is implemented)
-  - [x] On-device PII blurring — face redaction on the live overlay, **verified
-        on-device** (license-plate model + MediaPipe upgrade + stored-frame
-        scrubbing still open)
 
 ---
 
 > ### ⚠️ Commercial firewall — v1 (research) → v2 (commercial)
 >
-> Everything above runs on the **v1 model, fine-tuned on the India Driving Dataset
+> **Update, 18 December 2026:** the app now bundles a v2 detector (YOLOv9-t, MIT) trained on open
+> road photos whose licences allow commercial use with credit. See the
+> [results and limits](training/README.md#result-the-model-in-the-app-since-18-december-2026). The
+> text below describes v1.
+>
+> Everything above was built on the **v1 model, fine-tuned on the India Driving Dataset
 > (IDD)**, licensed for **non-commercial research use only** (see
 > [DATASET_LICENSE.md](DATASET_LICENSE.md)). **Every phase below is commercial and so
 > cannot use the v1 model.**
@@ -472,7 +474,8 @@ val interpreter = Interpreter(model, options)
 - [ ] **Phase 4 — Cloud Platform** *(commercial launch requires the v2 model; the
       infrastructure below is model-agnostic and already scaffolded — see
       [`cloud/README.md`](cloud/README.md))*
-  - [ ] **Source commercial-use data & train v2** — the true gate. Partner supplies
+  - [ ] **Train v2 on commercial-use data** — a first v2 trained on open photos is in the
+        app; a partner's own road data is still needed for a product. Partner supplies
         road data (or self-collect / commercially license); train via
         [`training/train_v2.py`](training/train_v2.py), which **enforces the firewall
         in code** (refuses IDD weights/data, writes a provenance manifest)
@@ -513,7 +516,7 @@ ADAS/
 │   │   │   │   ├── InferenceEngine.kt  # TFLite wrapper (mock + real)
 │   │   │   │   ├── DetectionOverlay.kt # Compose Canvas overlay
 │   │   │   │   └── Detection.kt        # Data class
-│   │   │   └── assets/                 # ← Put yolov8n.tflite here
+│   │   │   └── assets/                 # adas_v2_int8.tflite + labels
 │   │   └── build/outputs/apk/debug/
 │   │       └── app-debug.apk           # Prebuilt APK (~27 MB)
 │   ├── build.gradle.kts
@@ -550,7 +553,11 @@ ADAS/
 
 **Code:** MIT — see [LICENSE](LICENSE).
 
-**Training data & fine-tuned model:** The Phase 3 model is fine-tuned on the
+**Detector in the app (v2):** YOLOv9-t trained with LibreYOLO (MIT) on photos from ThirdEye Labs, UVH-26 (AIM @
+IISc), COCO and Open Images. Their licences allow commercial use with credit; keep the credits listed in
+[DATASET_LICENSE.md](DATASET_LICENSE.md) with the model.
+
+**Earlier v1 model:** The Phase 3 model was fine-tuned on the
 [India Driving Dataset (IDD)](https://idd.insaan.iiit.ac.in/), licensed for
 **non-commercial research use only**. The resulting `yolov8n.tflite` is a derivative
 of IDD and is therefore **non-commercial / research-use only — NOT covered by the MIT

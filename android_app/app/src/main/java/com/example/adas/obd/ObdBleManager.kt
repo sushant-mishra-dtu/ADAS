@@ -256,10 +256,12 @@ class ObdBleManager(context: Context) : TelemetrySource {
                     .getOrNull()
                     ?.let { parseSpeedKmh(it) }
                 if (speed != null) {
-                    updateTelemetry { it.copy(speedKmh = speed) }
+                    updateTelemetry { it.copy(speedKmh = speed, speedElapsedMs = android.os.SystemClock.elapsedRealtime()) }
                     if (_connectionState.value != ObdConnectionState.CONNECTED) {
                         _connectionState.value = ObdConnectionState.CONNECTED
                     }
+                } else {
+                    updateTelemetry { it.copy(speedKmh = null, speedElapsedMs = null) }
                 }
                 val (cmd, handle) = secondaries[nextSecondary]
                 nextSecondary = (nextSecondary + 1) % secondaries.size
@@ -289,7 +291,9 @@ class ObdBleManager(context: Context) : TelemetrySource {
     private fun enableNotifications(g: BluetoothGatt, ch: BluetoothGattCharacteristic): Boolean {
         if (!g.setCharacteristicNotification(ch, true)) return false
         val cccd = ch.getDescriptor(CCCD_UUID) ?: return false
-        val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        val value = if (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             g.writeDescriptor(cccd, value)
         } else {
@@ -364,6 +368,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
 
     private fun fail(reason: String) {
         Log.w(TAG, "OBD error: $reason")
+        stop()
         _lastError.value = reason
         _connectionState.value = ObdConnectionState.ERROR
     }

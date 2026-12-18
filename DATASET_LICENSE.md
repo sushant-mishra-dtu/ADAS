@@ -1,5 +1,25 @@
 # Dataset License & Attribution
 
+## The model in the app: v2, trained on open road photos
+
+Since 18 December 2026 the app bundles `adas_v2_int8.tflite`, a YOLOv9-t trained with LibreYOLO (MIT licence)
+from LibreYOLO's stock weights. No IDD images, labels or weights were used. Its sources allow commercial use
+with credit:
+
+| Source | Licence |
+|---|---|
+| Indian Road Driving Dataset, [ThirdEye Labs](https://huggingface.co/datasets/thirdeyelabs/indian-road-dataset) | CC BY 4.0 |
+| [UVH-26](https://huggingface.co/datasets/iisc-aim/UVH-26), AIM @ IISc | CC BY 4.0 |
+| [COCO 2017](https://cocodataset.org), only photos whose licence allows commercial use | labels CC BY 4.0, photos per author |
+| [Open Images](https://storage.googleapis.com/openimages/web/index.html) | labels CC BY 4.0, photos CC BY 2.0 |
+
+Photos were resized, and missing labels were added by IISc's RT-DETRv2-X (Apache-2.0) and LibreYOLO9c (MIT).
+The credit for every photo is in [ATTRIBUTION.csv.gz](training/open_road_v1/ATTRIBUTION.csv.gz). **Keep these
+credits with the model** wherever it is shared, and name the sources in demos and videos.
+
+The rest of this file is about the earlier v1 model, `yolov8n.tflite`, which was trained on IDD. It is no longer in
+the app but remains in this repository's history.
+
 ## Training data: India Driving Dataset (IDD) — Detection
 
 The Phase 3 model is fine-tuned on the **India Driving Dataset (IDD) Detection**
@@ -24,8 +44,8 @@ this project and on anything trained from it.
 ### Consequence for THIS repo (important)
 - The **code** is MIT-licensed. That license does **not** extend to the IDD-trained
   model.
-- The fine-tuned `yolov8n.tflite` shipped in
-  `android_app/app/src/main/assets/` is a **derivative of IDD** and is therefore
+- The fine-tuned v1 `yolov8n.tflite` (in `android_app/app/src/main/assets/` until
+  18 December 2026) is a **derivative of IDD** and is therefore
   **non-commercial, research-use only** — it is **NOT** covered by the repo's MIT
   license. Distributing the *model* is permitted (it's an abstract representation);
   distributing the *data* is not.
@@ -71,8 +91,8 @@ is separate from — and, for commercialization, more restrictive than — the I
 ### Compliance checklist
 - [x] Dataset, converted copy, and training-run outputs are git-ignored
       (see `.gitignore`).
-- [ ] IDD citation shown in the app (about / settings) once the IDD-trained model
-      is bundled — the license requires attribution for "other media".
+- [x] IDD citation shown in the app (about / settings) while the IDD-trained model
+      was bundled — the license requires attribution for "other media".
 - [ ] IDD attribution present in README and in any thesis / paper / demo / video.
 - [ ] Faces and license plates blurred in any published screenshots or sample frames.
 - [ ] Model artifacts clearly labeled non-commercial / research-use.

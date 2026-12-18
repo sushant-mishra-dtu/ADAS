@@ -1,11 +1,13 @@
 package com.example.adas.fcw
 
+import com.example.adas.lane.LaneLine
+
 /**
  * Forward Collision Warning — tracking and the alert decision.
  *
  * TTC needs a *track*, not a detection: apparent width only has a rate of change
  * if the same object is followed across frames. This file does the association
- * (greedy IoU, label-aware), maintains one [ScaleKalman] per track, and turns the
+ * (greedy IoU), maintains one [ScaleKalman] per track, and turns the
  * resulting TTCs into an alert.
  *
  * Two guards keep false alarms down, both of which the monocular-FCW literature
@@ -48,8 +50,8 @@ data class CollisionAssessment(
     val threats: List<Threat> = emptyList()
 )
 
-/** Thresholds, in seconds of time-to-collision. */
-data class FcwConfig(
+/** Thresholds for collision warnings and track association. */
+data class FcwConfig @JvmOverloads constructor(
     val vehicleDangerTtc: Float = 1.5f,
     val vehicleCautionTtc: Float = 3.0f,
     /** Vulnerable road users get earlier warnings — less mass, less predictability. */
@@ -62,7 +64,10 @@ data class FcwConfig(
     /** IoU above which a detection is considered the same object as a track. */
     val iouMatchThreshold: Float = 0.25f,
     /** Frames a track survives without a matching detection. */
-    val maxMissedFrames: Int = 5
+    val maxMissedFrames: Int = 5,
+    val highConfidenceThreshold: Float = 0.40f,
+    val lowConfidenceThreshold: Float = 0.15f,
+    val lowIouMatchThreshold: Float = 0.20f
 )
 
 /** Classes treated as vulnerable road users. Mirrors the app's danger taxonomy. */
@@ -93,12 +98,10 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
 
     private val tracks = mutableListOf<Track>()
     private var nextId = 1
-    private var lastFrameMs: Long? = null
 
     /** Drop all tracking state (camera restart, driver change, teardown). */
     fun reset() {
         tracks.clear()
-        lastFrameMs = null
         nextId = 1
     }
 
@@ -115,11 +118,34 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
         nowMs: Long,
         egoSpeedKmh: Int? = null
     ): CollisionAssessment {
-        val dtSeconds = lastFrameMs?.let { (nowMs - it) / 1000f } ?: 0f
-        lastFrameMs = nowMs
+        associate(
+            detections.map { (label, box) -> ScoredDetection(label, box, 1f) },
+            emptyList(), nowMs, LABEL_MISMATCH_PENALTY
+        )
+        return assess(nowMs, egoSpeedKmh, null, null)
+    }
 
-        associate(detections, nowMs, dtSeconds)
+    /** Update tracks with high-confidence matches first, then recover tracks with low-confidence matches. */
+    fun updateScored(
+        detections: List<ScoredDetection>,
+        nowMs: Long,
+        egoSpeedKmh: Int? = null,
+        leftLane: LaneLine? = null,
+        rightLane: LaneLine? = null
+    ): CollisionAssessment {
+        val high = mutableListOf<ScoredDetection>()
+        val low = mutableListOf<ScoredDetection>()
+        for (detection in detections) {
+            when {
+                detection.confidence >= config.highConfidenceThreshold -> high.add(detection)
+                detection.confidence >= config.lowConfidenceThreshold -> low.add(detection)
+            }
+        }
+        associate(high, low, nowMs)
+        return assess(nowMs, egoSpeedKmh, leftLane, rightLane)
+    }
 
+    private fun assess(nowMs: Long, egoSpeedKmh: Int?, leftLane: LaneLine?, rightLane: LaneLine?): CollisionAssessment {
         val threats = tracks.map { t ->
             val mature = t.hits >= config.minHits && t.ageMs(nowMs) >= config.minTrackAgeMs
             val ttc = if (mature) t.kalman.ttcSeconds else null
@@ -128,7 +154,7 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
                 label = t.label,
                 box = t.box,
                 ttcSeconds = ttc,
-                inEgoPath = isInEgoPath(t.box),
+                inEgoPath = isInEgoPath(t.box, leftLane, rightLane),
                 distanceMeters = approximateDistanceMeters(t.box, t.label)
             )
         }
@@ -138,25 +164,29 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
             return CollisionAssessment(ThreatLevel.NONE, "", null, threats)
         }
 
-        // Most urgent in-path threat wins: lowest TTC.
-        val candidate = threats
-            .filter { it.inEgoPath && it.ttcSeconds != null }
-            .minByOrNull { it.ttcSeconds!! }
-            ?: return CollisionAssessment(ThreatLevel.NONE, "", null, threats)
-
-        val ttc = candidate.ttcSeconds!!
-        val vulnerable = candidate.label in VULNERABLE_LABELS
-        val dangerAt = if (vulnerable) config.vulnerableDangerTtc else config.vehicleDangerTtc
-        val cautionAt = if (vulnerable) config.vulnerableCautionTtc else config.vehicleCautionTtc
-
-        val level = when {
-            ttc <= dangerAt -> ThreatLevel.DANGER
-            ttc <= cautionAt -> ThreatLevel.CAUTION
-            else -> ThreatLevel.NONE
+        // Apply each class's thresholds before comparing threats. A pedestrian
+        // can already be in danger when a car with a shorter TTC is only a caution.
+        var primary: Threat? = null
+        var level = ThreatLevel.NONE
+        var ttc = Float.POSITIVE_INFINITY
+        for (threat in threats) {
+            if (!threat.inEgoPath) continue
+            val seconds = threat.ttcSeconds ?: continue
+            val vulnerable = threat.label in VULNERABLE_LABELS
+            val dangerAt = if (vulnerable) config.vulnerableDangerTtc else config.vehicleDangerTtc
+            val cautionAt = if (vulnerable) config.vulnerableCautionTtc else config.vehicleCautionTtc
+            val severity = when {
+                seconds <= dangerAt -> ThreatLevel.DANGER
+                seconds <= cautionAt -> ThreatLevel.CAUTION
+                else -> continue
+            }
+            if (level == ThreatLevel.DANGER && severity != level) continue
+            if (severity == level && seconds >= ttc) continue
+            primary = threat
+            level = severity
+            ttc = seconds
         }
-        if (level == ThreatLevel.NONE) {
-            return CollisionAssessment(ThreatLevel.NONE, "", null, threats)
-        }
+        val candidate = primary ?: return CollisionAssessment(threats = threats)
 
         val name = candidate.label.uppercase()
         val ttcText = "TTC ${"%.1f".format(ttc)}s"
@@ -171,25 +201,44 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
     // ── Association ──────────────────────────────────────────────────────────
 
     private fun associate(
-        detections: List<Pair<String, Box>>,
+        high: List<ScoredDetection>,
+        low: List<ScoredDetection>,
         nowMs: Long,
-        dtSeconds: Float
+        labelMismatchPenalty: Float = 1f
     ) {
         val unmatchedTracks = tracks.toMutableList()
-        val unmatchedDetections = detections.toMutableList()
+        val unmatchedHigh = high.toMutableList()
+        match(unmatchedTracks, unmatchedHigh, config.iouMatchThreshold, labelMismatchPenalty, nowMs)
+        match(unmatchedTracks, low.toMutableList(), config.lowIouMatchThreshold, labelMismatchPenalty, nowMs)
 
-        // Greedy best-IoU matching. Same-label pairs are preferred so a pedestrian
-        // stepping in front of a car does not inherit the car's growth history.
+        for (track in unmatchedTracks) {
+            track.missed++
+        }
+        tracks.removeAll { it.missed > config.maxMissedFrames }
+
+        for ((label, box) in unmatchedHigh) {
+            tracks.add(Track(nextId++, label, box, nowMs, nowMs))
+        }
+    }
+
+    private fun match(
+        unmatchedTracks: MutableList<Track>,
+        unmatchedDetections: MutableList<ScoredDetection>,
+        threshold: Float,
+        labelMismatchPenalty: Float,
+        nowMs: Long
+    ) {
+        // The unscored entry point keeps its historical preference for same-label pairs.
         while (unmatchedDetections.isNotEmpty() && unmatchedTracks.isNotEmpty()) {
             var bestIou = 0f
             var bestTrack: Track? = null
-            var bestDetection: Pair<String, Box>? = null
+            var bestDetection: ScoredDetection? = null
 
             for (track in unmatchedTracks) {
                 for (det in unmatchedDetections) {
-                    var score = iou(track.box, det.second)
-                    if (score < config.iouMatchThreshold) continue
-                    if (det.first != track.label) score *= LABEL_MISMATCH_PENALTY
+                    var score = iou(track.box, det.box)
+                    if (score < threshold) continue
+                    if (det.label != track.label) score *= labelMismatchPenalty
                     if (score > bestIou) {
                         bestIou = score
                         bestTrack = track
@@ -200,9 +249,11 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
             val track = bestTrack ?: break
             val det = bestDetection ?: break
 
-            track.label = det.first
-            track.box = det.second
-            track.kalman.update(det.second.width, if (dtSeconds > 0f) dtSeconds else DEFAULT_DT)
+            track.label = det.label
+            track.box = det.box
+            // Unmatched frames did not advance this track's filter.
+            val elapsedMs = nowMs - track.lastSeenMs
+            track.kalman.update(det.box.width, if (elapsedMs > 0L) elapsedMs / 1000f else DEFAULT_DT)
             track.lastSeenMs = nowMs
             track.hits++
             track.missed = 0
@@ -210,23 +261,12 @@ class CollisionEstimator(private val config: FcwConfig = FcwConfig()) {
             unmatchedTracks.remove(track)
             unmatchedDetections.remove(det)
         }
-
-        // Tracks with no detection this frame age out.
-        for (track in unmatchedTracks) {
-            track.missed++
-        }
-        tracks.removeAll { it.missed > config.maxMissedFrames }
-
-        // Leftover detections become new tracks.
-        for ((label, box) in unmatchedDetections) {
-            tracks.add(Track(nextId++, label, box, nowMs, nowMs))
-        }
     }
 
     private companion object {
         /** Down-weights, but does not forbid, matching across a label change. */
         const val LABEL_MISMATCH_PENALTY = 0.5f
-        /** Assumed frame interval for the first update of a session (~15 FPS). */
+        /** Fallback for non-increasing sample timestamps (~15 FPS). */
         const val DEFAULT_DT = 0.066f
     }
 }

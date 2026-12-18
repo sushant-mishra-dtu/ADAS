@@ -3,181 +3,160 @@ package com.example.adas.rec
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.RectF
+import android.os.SystemClock
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import kotlin.math.roundToInt
 
-/**
- * Persists event clips from the analysis stream.
- *
- * **Why analysis frames rather than a CameraX `VideoCapture`.** Three reasons,
- * in order of weight:
- *
- *  1. *Privacy.* Frames are redacted **before** they enter the buffer, so PII
- *     never reaches storage in the clear. A parallel `VideoCapture` pipeline
- *     writes the raw sensor stream straight to disk, which is exactly what the
- *     privacy roadmap said must not happen.
- *  2. *No native ring buffer.* CameraX's `Recorder` has no pre-roll concept, so a
- *     video path needs segment-and-stitch plumbing anyway.
- *  3. *Use-case contention.* A second video use case competes with the front
- *     camera the DMS wants; analysis frames are already flowing.
- *
- * The trade is fidelity: clips are ~15 FPS JPEG sequences at analysis resolution,
- * not H.264. That is the right currency for what consumes them (upload, scene
- * graphs, VLM training), and muxing the sequence to MP4 with `MediaCodec` +
- * `MediaMuxer` is a self-contained upgrade behind [writeClip].
- *
- * Layout on disk, under `filesDir/events/<triggeredAtMs>/`:
- *   - `frame_0000.jpg` … one per buffered frame, already redacted
- *   - `event.json` … reason, timestamps, frame index
- */
-class EventRecorder(
-    private val context: Context,
-    private val buffer: EventBuffer<ByteArray> = EventBuffer(),
-    private val jpegQuality: Int = 70,
-    private val maxEdgePx: Int = 640
-) {
-
-    /** What the HUD needs to show about recording. */
+/** Only buffer mutations take the lock. Encoding runs on the camera worker and disk IO on a writer. */
+class EventRecorder(context: Context) {
     data class RecorderState(
         val isRecording: Boolean = false,
-        val bufferedFrames: Int = 0,
+        val pending: Int = 0,
         val clipsWritten: Int = 0,
-        val lastClipPath: String? = null,
         val lastError: String? = null
     )
 
+    private val buffer = EventBuffer<ByteArray>()
+    private val events = File(context.filesDir, "events")
     private val _state = MutableStateFlow(RecorderState())
-    val state: StateFlow<RecorderState> = _state.asStateFlow()
+    val state = _state.asStateFlow()
+    private var activeSession: Long? = null
+    private val writer = ThreadPoolExecutor(
+        1, 1, 10, TimeUnit.SECONDS, ArrayBlockingQueue(2)
+    ).apply { allowCoreThreadTimeOut(true) }
 
-    private val redactionPaint = Paint().apply {
-        color = Color.BLACK
-        style = Paint.Style.FILL
+    @Synchronized fun begin(session: Long) {
+        check(activeSession == null)
+        activeSession = session
     }
 
-    private val eventsDir: File by lazy {
-        File(context.filesDir, "events").apply { mkdirs() }
+    @Synchronized fun end(session: Long, now: Long) {
+        if (session != activeSession) return
+        activeSession = null
+        publish(buffer.endSession(now))
     }
 
-    /**
-     * Offer one analysis frame. Call from the analyzer's background thread — this
-     * redacts, scales and JPEG-compresses, none of which belongs on the main
-     * thread.
-     *
-     * @param faceBoxes normalized [0,1] face rects to black out before storage.
-     */
-    fun offerFrame(bitmap: Bitmap, faceBoxes: List<RectF>, tMs: Long) {
-        val jpeg = try {
-            encode(bitmap, faceBoxes)
+    @Synchronized fun interrupt(session: Long, now: Long) {
+        if (session == activeSession) publish(buffer.endSession(now))
+    }
+
+    @Synchronized fun trigger(reason: String, now: Long) {
+        if (activeSession != null && buffer.trigger(reason, now)) publish(null)
+    }
+
+    @Synchronized fun toggleManual(now: Long) {
+        if (activeSession != null) publish(buffer.toggleManual(now))
+    }
+
+    fun offerFrame(session: Long, bitmap: Bitmap, time: Long) {
+        val frame = try {
+            encode(bitmap)
         } catch (e: Exception) {
-            Log.w(TAG, "frame encode failed", e)
-            _state.value = _state.value.copy(lastError = "encode: ${e.message}")
+            Log.w("EventRecorder", "Frame dropped", e)
+            frameUnavailable(session)
             return
         }
-
-        val clip = buffer.add(jpeg, tMs)
-        _state.value = _state.value.copy(
-            isRecording = buffer.isRecording,
-            bufferedFrames = buffer.bufferedFrames
-        )
-        if (clip != null) persist(clip)
-    }
-
-    /** Request a clip. Safe to call every frame; the buffer handles cooldown. */
-    fun trigger(reason: String, tMs: Long): Boolean {
-        val started = buffer.trigger(reason, tMs)
-        if (started) {
-            _state.value = _state.value.copy(isRecording = buffer.isRecording)
-        }
-        return started
-    }
-
-    /** Close any in-progress clip (camera teardown / app backgrounded). */
-    fun flush(tMs: Long) {
-        buffer.flush(tMs)?.let { persist(it) }
-        _state.value = _state.value.copy(isRecording = false)
-    }
-
-    fun reset() {
-        buffer.reset()
-        _state.value = RecorderState()
-    }
-
-    /** Redact, downscale and compress in one pass. */
-    private fun encode(source: Bitmap, faceBoxes: List<RectF>): ByteArray {
-        val scale = maxEdgePx.toFloat() / maxOf(source.width, source.height)
-        val working = if (scale < 1f) {
-            Bitmap.createScaledBitmap(
-                source,
-                (source.width * scale).roundToInt().coerceAtLeast(1),
-                (source.height * scale).roundToInt().coerceAtLeast(1),
-                true
-            )
-        } else {
-            source.copy(source.config ?: Bitmap.Config.ARGB_8888, true)
-        }
-
-        // A scaled copy is already mutable; a same-size copy was made mutable above.
-        if (faceBoxes.isNotEmpty()) {
-            val canvas = Canvas(working)
-            val w = working.width.toFloat()
-            val h = working.height.toFloat()
-            for (box in faceBoxes) {
-                canvas.drawRect(
-                    box.left * w, box.top * h, box.right * w, box.bottom * h,
-                    redactionPaint
-                )
-            }
-        }
-
-        return java.io.ByteArrayOutputStream().use { out ->
-            working.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
-            out.toByteArray()
+        synchronized(this) {
+            if (session != activeSession) return
+            val clip = buffer.add(frame, time)
+            if (clip != null) publish(clip)
         }
     }
 
-    private fun persist(clip: Clip<ByteArray>) {
+    @Synchronized fun frameUnavailable(session: Long) {
+        if (session == activeSession) {
+            _state.update { it.copy(lastError = "Recording frame skipped") }
+        }
+    }
+
+    private fun publish(clip: Clip<ByteArray>?) {
+        _state.update { it.copy(isRecording = buffer.isRecording) }
+        if (clip == null) return
+        if (clip.frames.isEmpty()) {
+            _state.update { it.copy(lastError = "No frames to save") }
+            return
+        }
+        val epoch = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - clip.triggeredAtMs)
+        _state.update { it.copy(pending = it.pending + 1) }
         try {
-            val dir = File(eventsDir, clip.triggeredAtMs.toString()).apply { mkdirs() }
+            writer.execute {
+                try {
+                    persist(clip, epoch)
+                    _state.update {
+                        it.copy(pending = it.pending - 1, clipsWritten = it.clipsWritten + 1, lastError = null)
+                    }
+                } catch (e: Exception) {
+                    Log.e("EventRecorder", "Clip write failed", e)
+                    val message = if (e is LowStorage) "Storage low · clip lost" else "Clip save failed"
+                    _state.update { it.copy(pending = it.pending - 1, lastError = message) }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            _state.update { it.copy(pending = it.pending - 1, lastError = "Save queue full · clip lost") }
+        }
+    }
+
+    private fun encode(source: Bitmap): ByteArray {
+        val scale = minOf(1f, 640f / maxOf(source.width, source.height))
+        val w = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (source.height * scale).roundToInt().coerceAtLeast(1)
+        val working = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            Canvas(working).drawBitmap(source, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), null)
+            return ByteArrayOutputStream().use {
+                check(working.compress(Bitmap.CompressFormat.JPEG, 70, it))
+                it.toByteArray()
+            }
+        } finally {
+            working.recycle()
+        }
+    }
+
+    private class LowStorage : java.io.IOException()
+
+    private fun persist(clip: Clip<ByteArray>, epoch: Long) {
+        check(events.isDirectory || events.mkdirs())
+        // Preserve existing evidence when space is low. Never evict a saved clip automatically.
+        val bytes = clip.frames.sumOf { it.payload.size.toLong() }
+        if (events.usableSpace < bytes + 64L * 1024 * 1024) throw LowStorage()
+        val id = "$epoch-${UUID.randomUUID()}"
+        val temp = File(events, ".$id")
+        check(temp.mkdir())
+        try {
             val index = JSONArray()
             clip.frames.forEachIndexed { i, frame ->
-                val name = "frame_%04d.jpg".format(i)
-                File(dir, name).writeBytes(frame.payload)
+                val name = "frame_%04d.jpg".format(Locale.ROOT, i)
+                File(temp, name).writeBytes(frame.payload)
                 index.put(JSONObject().put("file", name).put("tMs", frame.tMs))
             }
             val manifest = JSONObject()
                 .put("reason", clip.reason)
                 .put("triggeredAtMs", clip.triggeredAtMs)
+                .put("capturedAtEpochMs", epoch)
                 .put("frameCount", clip.frameCount)
                 .put("durationMs", clip.durationMs)
-                .put("redacted", true)
                 .put("format", "jpeg-sequence")
                 .put("frames", index)
-            File(dir, "event.json").writeText(manifest.toString(2))
-
-            _state.value = _state.value.copy(
-                isRecording = false,
-                bufferedFrames = buffer.bufferedFrames,
-                clipsWritten = _state.value.clipsWritten + 1,
-                lastClipPath = dir.absolutePath,
-                lastError = null
-            )
-            Log.i(TAG, "clip written: ${dir.name} (${clip.frameCount} frames, ${clip.durationMs}ms)")
-        } catch (e: Exception) {
-            Log.e(TAG, "clip write failed", e)
-            _state.value = _state.value.copy(isRecording = false, lastError = "write: ${e.message}")
+            File(temp, "event.json").writeText(manifest.toString())
+            check(temp.renameTo(File(events, id)))
+        } finally {
+            if (temp.exists()) temp.deleteRecursively()
         }
     }
 
-    private companion object {
-        const val TAG = "EventRecorder"
-    }
+    fun close() = writer.shutdown()
 }

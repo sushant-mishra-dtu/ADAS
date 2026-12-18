@@ -71,6 +71,7 @@ class SimulatedTelemetrySource : TelemetrySource {
                 coolant += (WARM_COOLANT_C - coolant) * COOLANT_WARMUP_RATE
                 _telemetry.value = VehicleTelemetry(
                     speedKmh = current.roundToInt(),
+                    speedElapsedMs = android.os.SystemClock.elapsedRealtime(),
                     rpm = rpmFor(current),
                     coolantC = coolant.roundToInt(),
                     throttlePct = when {

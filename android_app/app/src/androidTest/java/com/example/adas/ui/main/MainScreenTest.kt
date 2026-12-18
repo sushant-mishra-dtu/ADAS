@@ -3,7 +3,8 @@ package com.example.adas.ui.main
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import com.example.adas.PermissionRationaleScreen
+import com.example.adas.PermissionScreen
+import com.example.adas.theme.ADASTheme
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -15,14 +16,14 @@ class MainScreenTest {
 
   @Before
   fun setup() {
-    composeTestRule.setContent { PermissionRationaleScreen(onRequest = {}) }
+    composeTestRule.setContent { ADASTheme { PermissionScreen({}, {}, {}) } }
   }
 
   @Test
   fun permissionPrompt_exists() {
-    composeTestRule.onNodeWithText("Grant Camera Access").assertExists()
+    composeTestRule.onNodeWithText("Allow camera access").assertExists()
     composeTestRule.onNodeWithText(
-      "The ADAS system needs camera access to detect vehicles, pedestrians, and road hazards in real-time."
+      "Camera access"
     ).assertExists()
   }
 }

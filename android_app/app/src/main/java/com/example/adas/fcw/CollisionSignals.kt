@@ -1,5 +1,7 @@
 package com.example.adas.fcw
 
+import com.example.adas.lane.LaneLine
+
 /**
  * Forward Collision Warning — geometry and filtering primitives.
  *
@@ -47,6 +49,8 @@ data class Box(
     val centerY: Float get() = (top + bottom) / 2f
     val area: Float get() = (width.coerceAtLeast(0f)) * (height.coerceAtLeast(0f))
 }
+
+data class ScoredDetection(val label: String, val box: Box, val confidence: Float)
 
 /** Intersection-over-union, used to associate detections with existing tracks. */
 fun iou(a: Box, b: Box): Float {
@@ -102,12 +106,20 @@ fun corridorHalfWidth(y: Float): Float {
  * that is what determines which lane it is standing in. Boxes entirely above the
  * horizon are overhead signs, gantries and traffic lights, never obstacles.
  */
-fun isInEgoPath(box: Box): Boolean {
-    if (box.bottom <= HORIZON_Y) return false
-    val half = corridorHalfWidth(box.bottom)
-    val corridorLeft = 0.5f - half
-    val corridorRight = 0.5f + half
+fun isInEgoPath(box: Box): Boolean = isInEgoPath(box, null, null)
 
+fun isInEgoPath(box: Box, leftLane: LaneLine? = null, rightLane: LaneLine? = null): Boolean {
+    if (box.bottom <= HORIZON_Y) return false
+    val left = leftLane?.xAt(box.bottom)
+    val right = rightLane?.xAt(box.bottom)
+    if (left != null && right != null && right - left in 0.05f..0.95f) {
+        return overlapsCorridor(box, left, right)
+    }
+    val half = corridorHalfWidth(box.bottom)
+    return overlapsCorridor(box, 0.5f - half, 0.5f + half)
+}
+
+private fun overlapsCorridor(box: Box, corridorLeft: Float, corridorRight: Float): Boolean {
     val overlap = minOf(box.right, corridorRight) - maxOf(box.left, corridorLeft)
     if (overlap <= 0f) return false
 

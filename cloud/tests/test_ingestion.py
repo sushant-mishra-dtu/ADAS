@@ -8,6 +8,8 @@ touched.
 
 Run:  python3 -m unittest discover -s cloud/tests -v
 """
+import base64
+import hashlib
 import json
 import os
 import sqlite3
@@ -369,6 +371,150 @@ class TestKeyLoading(unittest.TestCase):
         key, tenant = next(iter(server.API_KEYS.items()))
         self.assertTrue(key.startswith("dev-"))
         self.assertEqual(tenant, "*")
+
+
+class TestClipIngestion(IngestionTestBase):
+
+    def _clip_payload(self, **over):
+        jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+        payload = {
+            "clipId": "1700000000000-clip1",
+            "reason": "CAR AHEAD — BRAKE!",
+            "capturedAtEpochMs": 1_700_000_000_000,
+            "packet": _packet(deviceModel="CLIP-PHONE"),
+            "keyframes": [
+                {
+                    "file": "frame_0000.jpg",
+                    "tMs": 100,
+                    "jpegBase64": base64.b64encode(jpeg).decode("ascii"),
+                }
+            ],
+        }
+        payload.update(over)
+        return payload
+
+    def test_clip_upload_requires_auth(self):
+        status, _ = self.req("POST", "/ingest/clip", body=self._clip_payload())
+        self.assertEqual(status, 401)
+
+    def test_path_traversal_clip_id_is_rejected(self):
+        status, _ = self.req(
+            "POST", "/ingest/clip", key="k-acme", body=self._clip_payload(clipId="../escape")
+        )
+        self.assertEqual(status, 400)
+
+    def test_valid_clip_stores_keyframes_and_enforces_tenancy(self):
+        status, body = self.req(
+            "POST",
+            "/ingest/clip",
+            key="k-acme",
+            body=self._clip_payload(clipId="acme-clip-01"),
+        )
+        self.assertEqual(status, 200)
+        res = json.loads(body)
+        self.assertEqual(res["tenant"], "acme")
+        self.assertEqual(res["keyframesStored"], 1)
+
+        stored_jpg = os.path.join(
+            server.DATA_DIR, "clips", "acme", "acme-clip-01", "frame_0000.jpg"
+        )
+        self.assertTrue(os.path.isfile(stored_jpg))
+
+        # Beta tenant must not see acme's clip.
+        _, beta_body = self.req("GET", "/clips", key="k-beta")
+        beta_ids = {c["clip_id"] for c in json.loads(beta_body)}
+        self.assertNotIn("acme-clip-01", beta_ids)
+
+        # Acme sees its own clip.
+        _, acme_body = self.req("GET", "/clips", key="k-acme")
+        acme_ids = {c["clip_id"] for c in json.loads(acme_body)}
+        self.assertIn("acme-clip-01", acme_ids)
+
+    def test_triage_hook_result_is_stored_and_filterable(self):
+        saved_hook = server.TRIAGE_HOOK
+        server.TRIAGE_HOOK = lambda pkt, frames, reason: {
+            "hazard_score": 0.45,
+            "alert_verdict": "uncertain",
+            "review_status": "human_review",
+            "scene_attributes": {"weather": "rain", "lighting": "night"},
+            "mine_for_teacher": True,
+            "mining_reasons": ["uncertain_fcw_score"],
+        }
+        try:
+            status, body = self.req(
+                "POST",
+                "/ingest/clip",
+                key="k-acme",
+                body=self._clip_payload(clipId="acme-clip-triage"),
+            )
+            self.assertEqual(status, 200)
+            res = json.loads(body)
+            self.assertEqual(res["triage"]["review_status"], "human_review")
+
+            _, filtered = self.req("GET", "/clips?review_status=human_review", key="k-acme")
+            ids = [c["clip_id"] for c in json.loads(filtered)]
+            self.assertIn("acme-clip-triage", ids)
+        finally:
+            server.TRIAGE_HOOK = saved_hook
+
+
+class TestModelManifestAndServing(IngestionTestBase):
+
+    def test_models_latest_requires_auth(self):
+        status, _ = self.req("GET", "/models/latest")
+        self.assertEqual(status, 401)
+
+    def test_models_latest_404_when_no_manifest(self):
+        mdir = os.path.join(server.DATA_DIR, "models")
+        manifest_path = os.path.join(mdir, "manifest.json")
+        if os.path.exists(manifest_path):
+            os.remove(manifest_path)
+        status, _ = self.req("GET", "/models/latest", key="k-acme")
+        self.assertEqual(status, 404)
+
+    def test_models_latest_serves_manifest_and_tflite_bytes(self):
+        mdir = os.path.join(server.DATA_DIR, "models")
+        ver_dir = os.path.join(mdir, "v2.0.1")
+        os.makedirs(ver_dir, exist_ok=True)
+        model_bytes = b"TFL3-fake-fp16-model-payload"
+        model_path = os.path.join(ver_dir, "model.tflite")
+        with open(model_path, "wb") as f:
+            f.write(model_bytes)
+        expected_sha = hashlib.sha256(model_bytes).hexdigest()
+
+        with open(os.path.join(mdir, "labels.txt"), "w", encoding="utf-8") as f:
+            f.write("person\ncar\nautorickshaw\n")
+        with open(os.path.join(mdir, "thresholds.json"), "w", encoding="utf-8") as f:
+            json.dump({"person": 0.35, "car": 0.40}, f)
+        with open(os.path.join(mdir, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "version": "v2.0.1",
+                    "format": "fp16",
+                    "downloadUrl": "/models/files/v2.0.1/model.tflite",
+                    "inputWidth": 320,
+                    "inputHeight": 320,
+                },
+                f,
+            )
+
+        status, body = self.req("GET", "/models/latest", key="k-acme")
+        self.assertEqual(status, 200)
+        m = json.loads(body)
+        self.assertEqual(m["version"], "v2.0.1")
+        self.assertEqual(m["sha256"], expected_sha)
+        self.assertEqual(m["labels"], ["person", "car", "autorickshaw"])
+        self.assertEqual(m["thresholds"]["person"], 0.35)
+
+        url = f"http://127.0.0.1:{self.port}{m['downloadUrl']}"
+        req = urllib.request.Request(url, headers={"X-API-Key": "k-acme"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.read(), model_bytes)
+
+        # Path traversal must be rejected.
+        bad_status, _ = self.req("GET", "/models/files/../anomalies.db", key="k-acme")
+        self.assertEqual(bad_status, 404)
 
 
 if __name__ == "__main__":

@@ -9,8 +9,11 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "com.example.adas"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 36
+        val localUpload = providers.gradleProperty("adas.localUpload").orNull == "true"
+        buildConfigField("boolean", "LOCAL_UPLOAD", localUpload.toString())
         versionCode = 1
         versionName = "1.0"
     }
@@ -19,9 +22,7 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug keystore so `adb install` works for on-device
-            // perf testing. Replace with a real keystore before any distribution.
-            signingConfig = signingConfigs.getByName("debug")
+            // Distribution signing must be supplied by the release pipeline.
         }
     }
     compileOptions {
@@ -31,7 +32,7 @@ android {
     buildFeatures {
       compose = true
       aidl = false
-      buildConfig = false
+      buildConfig = true
       shaders = false
     }
 
@@ -95,6 +96,8 @@ dependencies {
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
   implementation(libs.kotlinx.serialization.json)
 
+  implementation(libs.face.mesh)
+
   // CameraX
   implementation(libs.camera.core)
   implementation(libs.camera.camera2)
@@ -103,9 +106,6 @@ dependencies {
 
   // TensorFlow Lite
   implementation(libs.tflite)
-  implementation(libs.tflite.support) {
-      exclude(group = "org.tensorflow", module = "tensorflow-lite-support-api")
-  }
   // GPU delegate (optional at runtime; falls back to XNNPACK CPU).
   implementation(libs.tflite.gpu)
   implementation(libs.tflite.gpu.api)

@@ -1,0 +1,25 @@
+{
+  "track": "v2-commercial",
+  "status": "complete",
+  "trained_at": "2026-12-17T18:54:34+00:00",
+  "arch": "libreyolo",
+  "framework": "LibreYOLO",
+  "framework_license": "MIT",
+  "base_weights": "LibreYOLO9t.pt",
+  "base_weights_sha256": "b4d7e93f9e0393830fb42e6135c0e3464b2673b05e5ecf4b7f2374ec18e39eb2",
+  "data_yaml": "/content/data_open_road_v1/data.yaml",
+  "data_license_ack": "commercial",
+  "imgsz": 320,
+  "epochs": 40,
+  "augmentations": {
+    "copy_paste": null,
+    "mosaic": null,
+    "mixup": null,
+    "class_balance": null
+  },
+  "distillation": null,
+  "commercially_clean": true,
+  "agpl_accepted": false,
+  "notes": "Trained via train_v2.py firewall-enforced pipeline on LibreYOLO (MIT). No framework licence obligation; clean for commercial use.",
+  "base_weights_license": "MIT"
+}

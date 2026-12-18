@@ -26,7 +26,8 @@ data class GeoLocation(
     val longitude: Double,
     val speedKmh: Int?,
     val accuracyM: Float,
-    val timeMs: Long
+    val timeMs: Long,
+    val elapsedMs: Long
 )
 
 /**
@@ -49,7 +50,10 @@ class GnssLocationProvider(context: Context) {
     // Explicit object (not a SAM lambda): pre-API-30 LocationListener has four
     // abstract methods, so a lambda would AbstractMethodError on older devices.
     private val listener = object : LocationListener {
-        override fun onLocationChanged(loc: Location) { _location.value = loc.toGeo() }
+        override fun onLocationChanged(loc: Location) {
+            val fix = loc.toGeo()
+            if (fix.elapsedMs >= (_location.value?.elapsedMs ?: -1L)) _location.value = fix
+        }
         @Deprecated("Required by the pre-API-30 LocationListener contract")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
         override fun onProviderEnabled(provider: String) {}
@@ -59,28 +63,25 @@ class GnssLocationProvider(context: Context) {
     fun start() {
         if (!hasLocationPermission()) return
         val lm = locationManager ?: return
-        // Seed immediately with the last known fix so the HUD isn't blank while
-        // we wait for the first live update.
-        (lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER))
-            ?.let { _location.value = it.toGeo() }
-        try {
-            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper()
-                )
+        val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        for (provider in providers) {
+            try {
+                if (!lm.isProviderEnabled(provider)) continue
+                val fix = lm.getLastKnownLocation(provider)?.toGeo()
+                if (fix != null && fix.elapsedMs > (_location.value?.elapsedMs ?: -1L)) {
+                    _location.value = fix
+                }
+                lm.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper())
+            } catch (_: SecurityException) {
+                // A coarse grant may only allow the network provider.
+            } catch (_: IllegalArgumentException) {
+                // Some devices lack a provider.
             }
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper()
-                )
-            }
-        } catch (_: Exception) {
-            // Provider unavailable / permission revoked mid-flight — stay on last fix.
         }
     }
 
     fun stop() {
+        _location.value = null
         try { locationManager?.removeUpdates(listener) } catch (_: Exception) {}
     }
 
@@ -96,6 +97,7 @@ class GnssLocationProvider(context: Context) {
         longitude = longitude,
         speedKmh = if (hasSpeed()) (speed * 3.6f).roundToInt() else null,
         accuracyM = if (hasAccuracy()) accuracy else 0f,
-        timeMs = System.currentTimeMillis()
+        timeMs = time,
+        elapsedMs = elapsedRealtimeNanos / 1_000_000L
     )
 }

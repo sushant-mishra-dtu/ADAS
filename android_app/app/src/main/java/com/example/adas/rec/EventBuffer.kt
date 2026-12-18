@@ -9,14 +9,13 @@ package com.example.adas.rec
  * ring buffer holding the last [preRollMs]; a trigger freezes that history and
  * keeps recording for a further [postRollMs], and the two together are the clip.
  *
- * Generic in the payload type: the app stores redacted JPEG bytes, the tests
+ * Generic in the payload type: the app stores JPEG bytes, the tests
  * store integers. That keeps the whole windowing/eviction/cooldown policy — the
  * part with the off-by-one risks — testable on the JVM with no camera, no codec
  * and no clock.
  *
- * This is the keystone the rest of the data loop waits on: clip upload,
- * stored-frame redaction, scene-graph geometry and real-frame VLM training are
- * all blocked on clips actually existing.
+ * This is the keystone the rest of the data loop waits on: clip upload, scene-graph
+ * geometry and real-frame VLM training are all blocked on clips actually existing.
  */
 
 /** One buffered frame with the time it was captured. */
@@ -102,7 +101,7 @@ class EventBuffer<T>(
      *
      * @return true if this call started or extended a recording.
      */
-    fun trigger(reason: String, tMs: Long): Boolean {
+    fun trigger(reason: String, tMs: Long, manual: Boolean = false): Boolean {
         val startedAt = triggeredAtMs
         if (startedAt != null) {
             val extended = (tMs + postRollMs).coerceAtMost(startedAt + maxClipMs)
@@ -113,7 +112,7 @@ class EventBuffer<T>(
             return false
         }
 
-        lastClipEndedMs?.let { if (tMs - it < cooldownMs) return false }
+        if (!manual) lastClipEndedMs?.let { if (tMs - it < cooldownMs) return false }
 
         triggeredAtMs = tMs
         recordingEndsAtMs = tMs + postRollMs
@@ -123,6 +122,15 @@ class EventBuffer<T>(
 
     /** Close the current recording early (camera teardown, app backgrounded). */
     fun flush(tMs: Long): Clip<T>? = if (isRecording) finish(tMs) else null
+
+    /** The manual control finishes an active clip, including an automatic one. */
+    fun toggleManual(tMs: Long): Clip<T>? {
+        if (isRecording) return flush(tMs)
+        trigger("MANUAL", tMs, manual = true)
+        return null
+    }
+
+    fun endSession(tMs: Long): Clip<T>? = flush(tMs).also { reset() }
 
     /** Drop everything, including the cooldown. */
     fun reset() {

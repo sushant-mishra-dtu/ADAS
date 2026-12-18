@@ -44,6 +44,40 @@ def risk_of(labels, speed_kmh):
     return "none"
 
 
+def enriched_risk(base_risk, triage, speed_kmh):
+    """Refine coarse metadata risk using Jev triage verdicts and scene severity."""
+    if speed_kmh == 0:
+        return "none"
+    if not isinstance(triage, dict):
+        return base_risk
+    attrs = triage.get("scene_attributes") or {}
+    severity = str(attrs.get("hazard_severity") or triage.get("hazard_severity") or "").lower()
+    verdict = str(triage.get("alert_verdict") or "").lower()
+    if verdict == "false_positive" and severity in ("", "none"):
+        return "none"
+    if severity == "high":
+        return "danger"
+    if severity == "medium" and base_risk == "none":
+        return "caution"
+    return base_risk
+
+
+def _extract_scene_attributes(triage):
+    attrs = triage.get("scene_attributes") or {}
+    return {
+        "weather": attrs.get("weather", triage.get("weather", "unknown")),
+        "lighting": attrs.get("lighting", triage.get("lighting", "unknown")),
+        "road_type": attrs.get("road_type", triage.get("road_type", "unknown")),
+        "hazard_severity": attrs.get("hazard_severity", triage.get("hazard_severity", "unknown")),
+        "alert_verdict": triage.get("alert_verdict"),
+        "hazard_score": triage.get("hazard_score"),
+        "review_status": triage.get("review_status"),
+        "rare_classes": list(triage.get("rare_classes") or []),
+        "mine_for_teacher": bool(triage.get("mine_for_teacher", False)),
+        "mining_reasons": list(triage.get("mining_reasons") or []),
+    }
+
+
 def spatial_relations(packet):
     """Geometric relations hook. Packets carry no bboxes yet, so this returns
     [] today; once frames/bboxes are uploaded, emit left_of / in_lane_of /
@@ -51,10 +85,11 @@ def spatial_relations(packet):
     return []
 
 
-def to_scene_graph(packet, idx):
+def to_scene_graph(packet, idx, triage=None):
     dets = packet.get("detections") or []
     labels = [d.get("label", "unknown") for d in dets]
     speed = packet.get("speedKmh")
+    triage_data = triage if triage is not None else (packet.get("_triage") or packet.get("triage"))
 
     nodes = [{
         "id": "ego",
@@ -81,20 +116,28 @@ def to_scene_graph(packet, idx):
             edges.append({"src": nid, "rel": "co_occurs_with", "dst": f"obj{j}"})
     edges.extend(spatial_relations(packet))
 
-    return {
+    base_risk = risk_of(labels, speed)
+    provenance = {
+        "pipeline": "scene_graph/annotate.py",
+        "schema": "sg-v0",
+        "geometry": "none (metadata-only packets; awaiting clip/bbox upload)",
+    }
+    graph = {
         "graph_id": f"sg-{idx:06d}",
         "source_ts_ms": packet.get("timestampMs"),
         "tenant": packet.get("_tenant"),
         "received_at": packet.get("_received_at"),
-        "risk": risk_of(labels, speed),
+        "risk": enriched_risk(base_risk, triage_data, speed),
         "nodes": nodes,
         "edges": edges,
-        "provenance": {
-            "pipeline": "scene_graph/annotate.py",
-            "schema": "sg-v0",
-            "geometry": "none (metadata-only packets; awaiting clip/bbox upload)",
-        },
+        "provenance": provenance,
     }
+    if isinstance(triage_data, dict):
+        graph["scene_attributes"] = _extract_scene_attributes(triage_data)
+        provenance["triage_enriched"] = True
+        if "firewall" in triage_data:
+            provenance["triage_firewall"] = triage_data["firewall"]
+    return graph
 
 
 def main():

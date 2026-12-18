@@ -46,7 +46,8 @@ data class VehicleTelemetry(
     val rpm: Int? = null,
     val coolantC: Int? = null,
     val throttlePct: Int? = null,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val speedElapsedMs: Long? = null
 )
 
 /**
