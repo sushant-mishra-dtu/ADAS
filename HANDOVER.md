@@ -47,7 +47,7 @@ are **decoupled from `InferenceEngine`** = model-agnostic = firewall-safe.
 
 ## Git / commit state — READ THIS
 
-- Active branch: **`feat/jev-flywheel-model-upgrades`** (branched from `main` at `9d5d71d`, with commits `639e5d9` and `1dadea5`, plus local handover/batch updates as of `2026-12-14`).
+- Active branch: **`main`**. `feat/jev-flywheel-model-upgrades` was merged into it on `2026-12-18` and deleted; older notes below still mention it by name.
 - **An auto-commit-AND-PUSH tool has run on this machine historically** (committed+pushed `d6ada55` and `6a37ec5` without being asked). Assume anything in the working tree on `main` may get swept to GitHub — stay on feature branches when staging WIP.
 - Git identity set repo-locally to `BHUKKADDD` (matches history). `gh` CLI not installed.
 
