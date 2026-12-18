@@ -54,8 +54,8 @@ class EventRecorder(context: Context) {
         if (session == activeSession) publish(buffer.endSession(now))
     }
 
-    @Synchronized fun trigger(reason: String, now: Long) {
-        if (activeSession != null && buffer.trigger(reason, now)) publish(null)
+    @Synchronized fun trigger(reason: String, now: Long, optional: Boolean = false) {
+        if (activeSession != null && buffer.trigger(reason, now, optional = optional)) publish(null)
     }
 
     @Synchronized fun toggleManual(now: Long) {

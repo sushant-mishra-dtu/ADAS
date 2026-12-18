@@ -57,6 +57,8 @@ class EventBuffer<T>(
     private var recordingEndsAtMs: Long = 0L
     private var reason: String = ""
     private var lastClipEndedMs: Long? = null
+    /** The running clip, or the last one, was started by an optional trigger only. */
+    private var optionalClip = false
 
     /** True while a triggered clip is still collecting its post-roll. */
     val isRecording: Boolean get() = triggeredAtMs != null
@@ -99,11 +101,19 @@ class EventBuffer<T>(
      * starting a second clip — a hazard that stays dangerous should produce one
      * longer clip, not several overlapping ones — up to [maxClipMs].
      *
+     * @param optional an extra such as hard braking. It never changes or costs a warning its clip: it
+     *   does not extend one, and a warning takes over an optional clip and does not wait for its cooldown.
      * @return true if this call started or extended a recording.
      */
-    fun trigger(reason: String, tMs: Long, manual: Boolean = false): Boolean {
+    fun trigger(reason: String, tMs: Long, manual: Boolean = false, optional: Boolean = false): Boolean {
+        if (optionalClip && !optional && isRecording) {
+            this.reason = reason
+            triggeredAtMs = tMs
+            optionalClip = false
+        }
         val startedAt = triggeredAtMs
         if (startedAt != null) {
+            if (optional && !optionalClip) return false
             val extended = (tMs + postRollMs).coerceAtMost(startedAt + maxClipMs)
             if (extended > recordingEndsAtMs) {
                 recordingEndsAtMs = extended
@@ -112,11 +122,13 @@ class EventBuffer<T>(
             return false
         }
 
-        if (!manual) lastClipEndedMs?.let { if (tMs - it < cooldownMs) return false }
+        val waits = !manual && (optional || !optionalClip)
+        if (waits) lastClipEndedMs?.let { if (tMs - it < cooldownMs) return false }
 
         triggeredAtMs = tMs
         recordingEndsAtMs = tMs + postRollMs
         this.reason = reason
+        optionalClip = optional
         return true
     }
 
@@ -139,6 +151,7 @@ class EventBuffer<T>(
         recordingEndsAtMs = 0L
         reason = ""
         lastClipEndedMs = null
+        optionalClip = false
     }
 
     private fun finish(tMs: Long): Clip<T> {
