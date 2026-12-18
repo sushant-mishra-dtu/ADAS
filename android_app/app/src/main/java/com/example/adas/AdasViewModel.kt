@@ -27,6 +27,7 @@ import com.example.adas.lane.LaneDepartureTracker
 import com.example.adas.lane.LaneLine
 import com.example.adas.lane.LaneState
 import com.example.adas.obd.ObdBleManager
+import com.example.adas.obd.ObdClassicManager
 import com.example.adas.obd.ObdConnectionState
 import com.example.adas.obd.SimulatedTelemetrySource
 import com.example.adas.obd.TelemetrySource
@@ -359,10 +360,14 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     private var telemetrySource: TelemetrySource? = null
     private var telemetryJob: Job? = null
 
-    /** Connect to a real ELM327 BLE adapter. Caller must already hold BT permissions. */
+    /**
+     * Connect to a real ELM327: a classic Bluetooth one if the phone is paired with it, otherwise scan
+     * for a Bluetooth LE one. Caller must already hold BT permissions.
+     */
     fun connectObd() {
         _isObdSimulated.value = false
-        activateSource(ObdBleManager(getApplication()))
+        val app = getApplication<Application>()
+        activateSource(if (ObdClassicManager.pairedAdapter(app) != null) ObdClassicManager(app) else ObdBleManager(app))
     }
 
     /** Toggle the bench simulator (synthetic speed curve, no hardware). */

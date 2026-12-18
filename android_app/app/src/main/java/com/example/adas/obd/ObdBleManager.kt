@@ -15,6 +15,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -26,9 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -39,8 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * notifications → run the ELM327 AT handshake → poll OBD-II PID 010D (speed).
  *
  * BLE allows exactly one outstanding GATT operation at a time, so all commands
- * run sequentially through [sendCommand], which writes and then suspends until
- * [onCharacteristicChanged] delivers a reply terminated by the '>' ready prompt.
+ * run sequentially through one [Elm327Link]; [runElm327Session] does the polling.
  */
 @SuppressLint("MissingPermission") // callers gated by [hasBtPermission]; UI requests the runtime grants
 class ObdBleManager(context: Context) : TelemetrySource {
@@ -62,10 +60,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
     private var writeChar: BluetoothGattCharacteristic? = null
     private var notifyChar: BluetoothGattCharacteristic? = null
 
-    // ── Command <-> response bridge (single outstanding op) ───────────────────
-    private val lock = Any()
-    private val responseBuf = StringBuilder()
-    @Volatile private var pending: CompletableDeferred<String>? = null
+    @Volatile private var link: Elm327Link? = null
     private var descriptorWritten: CompletableDeferred<Boolean>? = null
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -104,7 +99,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
         s.launch {
             delay(SCAN_TIMEOUT_MS)
             if (_connectionState.value == ObdConnectionState.SCANNING) {
-                fail("No ELM327 adapter found")
+                fail("No adapter found. Pair a classic ELM327 in the phone's Bluetooth settings first (PIN 1234 or 0000).")
             }
         }
     }
@@ -121,8 +116,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
         gatt = null
         writeChar = null
         notifyChar = null
-        pending = null
-        synchronized(lock) { responseBuf.setLength(0) }
+        link = null
         _telemetry.value = VehicleTelemetry()
         _connectionState.value = ObdConnectionState.DISCONNECTED
     }
@@ -134,8 +128,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
             val name = try {
                 result.device.name ?: result.scanRecord?.deviceName
             } catch (_: SecurityException) { null } ?: return
-            val upper = name.uppercase()
-            if (ELM327_NAME_HINTS.none { upper.contains(it) }) return
+            if (!isElm327Name(name)) return
             Log.d(TAG, "Found candidate adapter: $name")
             try { scanner?.stopScan(this) } catch (_: Exception) {}
             connect(result.device)
@@ -202,17 +195,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
     }
 
     private fun handleIncoming(bytes: ByteArray?) {
-        if (bytes == null) return
-        val complete: String?
-        synchronized(lock) {
-            responseBuf.append(String(bytes, Charsets.US_ASCII))
-            complete = if (responseBuf.contains('>')) responseBuf.toString() else null
-        }
-        if (complete != null) {
-            val d = pending
-            pending = null
-            d?.complete(complete)
-        }
+        if (bytes != null) link?.onBytes(bytes)
     }
 
     // ── Session: init handshake + poll loop ───────────────────────────────────
@@ -220,7 +203,10 @@ class ObdBleManager(context: Context) : TelemetrySource {
     private fun startSession(g: BluetoothGatt) {
         val s = scope ?: return
         val notify = notifyChar ?: return
+        val write = writeChar ?: return
         s.launch {
+            val elm = Elm327Link { writeToCharacteristic(g, write, it) }
+            link = elm
             _connectionState.value = ObdConnectionState.INITIALIZING
             val ready = CompletableDeferred<Boolean>()
             descriptorWritten = ready
@@ -231,59 +217,26 @@ class ObdBleManager(context: Context) : TelemetrySource {
             // Proceed even if the CCCD write isn't confirmed — some stacks notify anyway.
             withTimeoutOrNull(DESCRIPTOR_TIMEOUT_MS) { ready.await() }
 
-            for (cmd in INIT_COMMANDS) {
-                runCatching { sendCommand(cmd, INIT_TIMEOUT_MS) }
-                    .onFailure { Log.w(TAG, "init '$cmd' failed: ${it.message}") }
-                delay(120)
-            }
-
-            // Speed is safety-relevant, so it is polled every tick; the slower
-            // secondary PIDs (RPM, coolant, throttle) round-robin one per tick.
-            val secondaries = listOf<Pair<String, (String) -> Unit>>(
-                PID_RPM to { raw ->
-                    parseRpm(raw)?.let { v -> updateTelemetry { it.copy(rpm = v) } }
-                },
-                PID_COOLANT to { raw ->
-                    parseCoolantC(raw)?.let { v -> updateTelemetry { it.copy(coolantC = v) } }
-                },
-                PID_THROTTLE to { raw ->
-                    parseThrottlePct(raw)?.let { v -> updateTelemetry { it.copy(throttlePct = v) } }
-                }
-            )
-            var nextSecondary = 0
-            while (isActive) {
-                val speed = runCatching { sendCommand(PID_SPEED, CMD_TIMEOUT_MS) }
-                    .getOrNull()
-                    ?.let { parseSpeedKmh(it) }
-                if (speed != null) {
-                    updateTelemetry { it.copy(speedKmh = speed, speedElapsedMs = android.os.SystemClock.elapsedRealtime()) }
-                    if (_connectionState.value != ObdConnectionState.CONNECTED) {
-                        _connectionState.value = ObdConnectionState.CONNECTED
-                    }
-                } else {
-                    updateTelemetry { it.copy(speedKmh = null, speedElapsedMs = null) }
-                }
-                val (cmd, handle) = secondaries[nextSecondary]
-                nextSecondary = (nextSecondary + 1) % secondaries.size
-                runCatching { sendCommand(cmd, CMD_TIMEOUT_MS) }.getOrNull()?.let(handle)
-                delay(POLL_INTERVAL_MS)
+            if (!runElm327Session(elm, listener, SystemClock::elapsedRealtime)) {
+                fail("The adapter does not answer. Unplug it and plug it in again.")
             }
         }
     }
 
-    private fun updateTelemetry(transform: (VehicleTelemetry) -> VehicleTelemetry) {
-        _telemetry.value = transform(_telemetry.value)
-            .copy(updatedAtMs = System.currentTimeMillis())
-    }
+    private val listener = object : Elm327Listener {
+        override fun onCarConnected() {
+            _lastError.value = null
+            _connectionState.value = ObdConnectionState.CONNECTED
+        }
 
-    private suspend fun sendCommand(cmd: String, timeoutMs: Long): String {
-        val g = gatt ?: throw IllegalStateException("no gatt")
-        val ch = writeChar ?: throw IllegalStateException("no write characteristic")
-        val deferred = CompletableDeferred<String>()
-        synchronized(lock) { responseBuf.setLength(0) }
-        pending = deferred
-        writeToCharacteristic(g, ch, (cmd + "\r").toByteArray(Charsets.US_ASCII))
-        return withTimeout(timeoutMs) { deferred.await() }
+        override fun onWaitingForCar() {
+            _lastError.value = WAITING_FOR_CAR
+            _connectionState.value = ObdConnectionState.INITIALIZING
+        }
+
+        override fun onTelemetry(transform: (VehicleTelemetry) -> VehicleTelemetry) {
+            _telemetry.value = transform(_telemetry.value).copy(updatedAtMs = System.currentTimeMillis())
+        }
     }
 
     // ── BLE write helpers (version-guarded for the API-33 signature split) ────
@@ -375,15 +328,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
 
     private companion object {
         const val TAG = "ObdBleManager"
-        const val PID_SPEED = "010D"
-        const val PID_RPM = "010C"
-        const val PID_COOLANT = "0105"
-        const val PID_THROTTLE = "0111"
-        val INIT_COMMANDS = listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATSP0")
         const val SCAN_TIMEOUT_MS = 12_000L
         const val DESCRIPTOR_TIMEOUT_MS = 3_000L
-        const val INIT_TIMEOUT_MS = 5_000L
-        const val CMD_TIMEOUT_MS = 2_500L
-        const val POLL_INTERVAL_MS = 400L
     }
 }

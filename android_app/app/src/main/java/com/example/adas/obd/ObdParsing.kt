@@ -67,6 +67,10 @@ fun parseCoolantC(raw: String): Int? = parseMode01(raw, "05", 1)?.let { it - 40 
 fun parseThrottlePct(raw: String): Int? =
     parseMode01(raw, "11", 1)?.let { (it * 100f / 255f).roundToInt() }
 
+/** True if [raw] answers PID 0100 (supported PIDs), which every OBD-II car must support. */
+fun isCarAnswering(raw: String): Boolean =
+    raw.uppercase().filterNot { it.isWhitespace() }.contains("4100")
+
 // ── GATT layout discovery ────────────────────────────────────────────────────
 
 /** A candidate ELM327 GATT layout: the service and its write/notify characteristics. */
@@ -103,3 +107,11 @@ val CCCD_UUID: UUID = uuid16("2902")
 val ELM327_NAME_HINTS = listOf(
     "OBD", "ELM", "VLINK", "VGATE", "ICAR", "VEEPEAK", "OBDII", "IOS-VLINK", "V-LINK"
 )
+
+fun isElm327Name(name: String?): Boolean {
+    val upper = name?.uppercase() ?: return false
+    return ELM327_NAME_HINTS.any { upper.contains(it) }
+}
+
+/** Shown while the adapter is connected but the car does not answer. */
+const val WAITING_FOR_CAR = "Adapter connected, the car does not answer yet. Turn the ignition on."

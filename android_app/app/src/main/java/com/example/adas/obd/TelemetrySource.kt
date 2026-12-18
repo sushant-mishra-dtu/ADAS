@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
  * This package reads OBD-II data from an ELM327 adapter and knows nothing about
  * the TFLite model, the IDD dataset, or inference. It is model-agnostic edge
  * infrastructure: a [TelemetrySource] produces a live [VehicleTelemetry] stream,
- * and the app renders it on the HUD. Two implementations sit behind this one
- * interface — [ObdBleManager] (real ELM327 over Bluetooth LE) and
- * [SimulatedTelemetrySource] (a synthetic speed curve for bench testing without
+ * and the app renders it on the HUD. Three implementations sit behind this one
+ * interface — [ObdBleManager] (real ELM327 over Bluetooth LE), [ObdClassicManager]
+ * (real ELM327 over classic Bluetooth) and [SimulatedTelemetrySource] (a synthetic speed curve for bench testing without
  * a car) — so callers never depend on the transport.
  */
 
@@ -57,7 +57,7 @@ data class VehicleTelemetry(
 interface TelemetrySource {
     val connectionState: StateFlow<ObdConnectionState>
     val telemetry: StateFlow<VehicleTelemetry>
-    /** Human-readable reason for the most recent [ObdConnectionState.ERROR], or null. */
+    /** Why the source is in [ObdConnectionState.ERROR], or what it waits for while INITIALIZING; else null. */
     val lastError: StateFlow<String?>
 
     /** Begin connecting / producing telemetry. Idempotent. */

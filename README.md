@@ -429,10 +429,12 @@ val interpreter = Interpreter(model, options)
   - [x] INT8 quantization + release build for speed — 12–15 FPS on a Galaxy A55
         (up from ~5 FPS debug/float32; 3.2 MB model, confidence threshold retuned
         0.40 → 0.30 for quantized score compression)
-  - [x] OBD-II Bluetooth integration via ELM327 BLE adapter — speed-first slice
-        (PID 010D → HUD + speed-aware alerts), GATT auto-discovery + built-in bench
-        simulator; **verified on-device via simulator** (real-adapter run pending;
-        further PIDs are one-line additions)
+  - [x] OBD-II Bluetooth integration via ELM327 adapter — speed-first slice
+        (PID 010D → HUD + speed-aware alerts). Classic Bluetooth adapters: pair in the
+        phone's settings first (PIN 1234 or 0000). Bluetooth LE adapters: found by scan,
+        with GATT auto-discovery. Built-in bench simulator; **verified on-device via
+        simulator**, and the ELM327 session in unit tests against a scripted adapter
+        (real-adapter run pending; further PIDs are one-line additions)
   - [x] GNSS geolocation tagging on each anomaly packet — live HUD readout, tags
         every upload, and doubles as HUD speed fallback (GPS speed-over-ground);
         **verified on-device**

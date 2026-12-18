@@ -317,7 +317,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
             color = statusColor
         )
     }
-    if (obdState == ObdConnectionState.ERROR) {
+    if (obdState == ObdConnectionState.ERROR || obdState == ObdConnectionState.INITIALIZING) {
         obdError?.let {
             Text(
                 text = it,
@@ -393,7 +393,7 @@ private fun ObdTelemetrySection(viewModel: AdasViewModel) {
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    // Connect / Disconnect a real ELM327 BLE adapter (disabled while simulating)
+    // Connect / Disconnect a real ELM327 adapter (disabled while simulating)
     val buttonEnabled = !isSimulated
     val buttonLabel = if (isActive) "Disconnect adapter" else "Connect Bluetooth adapter"
     Box(
