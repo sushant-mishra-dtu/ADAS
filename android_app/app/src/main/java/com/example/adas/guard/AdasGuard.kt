@@ -43,6 +43,9 @@ data class GuardVerdict(
     val reasons: List<String> = emptyList(),
     /** From the in-app simulated board, not hardware. */
     val simulated: Boolean = false,
+    /** Cabin air measured by the board; null without a fresh status or with a sensor fault. */
+    val cabinTempC: Float? = null,
+    val cabinRhPct: Float? = null,
 ) {
     enum class Kind { OFF, TRUSTED, DEGRADED, UNTRUSTED, STALE }
 

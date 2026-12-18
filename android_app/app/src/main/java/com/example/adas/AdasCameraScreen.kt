@@ -275,6 +275,7 @@ internal fun DriveHud(
                 else -> Text("Starting detection…", color = c.hudText,
                     modifier = Modifier.background(c.glass, RoundedCornerShape(14.dp)).padding(12.dp))
             }
+            ObdFeatureChips(viewModel)
         }
         Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 460.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -51,6 +51,27 @@ fun HudTopBar(viewModel: AdasViewModel, onBack: () -> Unit) {
     }
 }
 
+/** One chip per active OBD feature reading; draws nothing while the features are off. Wraps, as a phone on its side is low. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ObdFeatureChips(viewModel: AdasViewModel) {
+    val colors = AdasTheme.colors
+    val chips by viewModel.featureChips.collectAsState()
+    if (chips.isEmpty()) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        chips.forEach { chip ->
+            Text(chip.text, Modifier.background(colors.glass, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+                color = when (chip.tone) {
+                    ChipTone.INFO -> colors.hudText
+                    ChipTone.CAUTION -> colors.amber
+                    ChipTone.DANGER -> colors.danger
+                }, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 @Composable
 private fun Metric(value: String, label: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {

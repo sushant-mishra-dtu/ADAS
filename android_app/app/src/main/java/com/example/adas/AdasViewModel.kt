@@ -5,6 +5,12 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.adas.braking.HardBrakeDetector
+import com.example.adas.camcheck.CameraCheck
+import com.example.adas.camcheck.CameraStatus
+import com.example.adas.camcheck.GrayFrame
+import com.example.adas.carhealth.CarHealthMessage
+import com.example.adas.carhealth.CarHealthMonitor
 import com.example.adas.dms.DmsSourceState
 import com.example.adas.dms.DmsState
 import com.example.adas.dms.DrowsinessAnalyzer
@@ -17,10 +23,15 @@ import com.example.adas.fcw.CollisionEstimator
 import com.example.adas.fcw.FcwConfig
 import com.example.adas.fcw.ScoredDetection
 import com.example.adas.fcw.ThreatLevel
+import com.example.adas.fog.FogMonitor
+import com.example.adas.fog.FogRisk
+import com.example.adas.gap.FollowingGap
+import com.example.adas.gap.FollowingGapConfig
+import com.example.adas.gap.leadVehicle
 import com.example.adas.geo.GeoLocation
 import com.example.adas.geo.GnssLocationProvider
 import com.example.adas.guard.AdasGuard
-import com.example.adas.guard.DOER_ALIVE_MS
+import com.example.adas.guard.GuardVerdict
 import com.example.adas.guard.createAdasGuard
 import com.example.adas.guard.guardGate
 import com.example.adas.lane.LaneDepartureTracker
@@ -31,6 +42,10 @@ import com.example.adas.obd.ObdClassicManager
 import com.example.adas.obd.ObdConnectionState
 import com.example.adas.obd.SimulatedTelemetrySource
 import com.example.adas.obd.TelemetrySource
+import com.example.adas.obd.VehicleTelemetry
+import com.example.adas.reaction.DriverReaction
+import com.example.adas.reaction.ThrottleState
+import com.example.adas.reaction.shouldStrengthen
 import com.example.adas.rec.EventRecorder
 import com.example.adas.upload.AnomalyPacket
 import com.example.adas.upload.DetectionSummary
@@ -55,6 +70,35 @@ import kotlinx.coroutines.launch
  */
 class AdasViewModel(app: Application) : AndroidViewModel(app) {
 
+    private val preferences = app.getSharedPreferences("appearance", Application.MODE_PRIVATE)
+
+    // Declared first: the guard starts polling doerAlive while this class is still being built.
+    private val _obdFeatures = MutableStateFlow(
+        ObdFeature.entries.filter { preferences.getBoolean(it.key, false) }.toSet()
+    )
+    val obdFeatures: StateFlow<Set<ObdFeature>> = _obdFeatures.asStateFlow()
+
+    private val cameraCheck = CameraCheck()
+    private val followingGap = FollowingGap()
+    private val hardBrakes = HardBrakeDetector()
+    private val fogMonitor = FogMonitor()
+    private val carHealth = CarHealthMonitor()
+    private val driverReaction = DriverReaction()
+
+    private val _cameraStatus = MutableStateFlow(CameraStatus.OK)
+    val cameraStatus: StateFlow<CameraStatus> = _cameraStatus.asStateFlow()
+    /** Everything the car sent last, for the readings line in Settings. */
+    private val _carSample = MutableStateFlow(VehicleTelemetry())
+    val carSample: StateFlow<VehicleTelemetry> = _carSample.asStateFlow()
+    private var gapSeconds: Float? = null
+    private var fogRisk: FogRisk? = null
+    private var carMessages: List<CarHealthMessage> = emptyList()
+    /** Set per frame while a warning is showing; read by WarningSpeech. */
+    internal var throttleStillPressed = false
+        private set
+    private val _featureChips = MutableStateFlow<List<FeatureChip>>(emptyList())
+    internal val featureChips: StateFlow<List<FeatureChip>> = _featureChips.asStateFlow()
+
     // ── Detection Results ─────────────────────────────────────────────────────
 
     private val _detections = MutableStateFlow<List<Detection>>(emptyList())
@@ -78,6 +122,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         val start = SystemClock.elapsedRealtime()
         _health.value = DetectorHealth.STARTING
         eventRecorder.begin(id)
+        hardBrakes.reset()
         watchdog = viewModelScope.launch {
             while (isActive) {
                 val now = SystemClock.elapsedRealtime()
@@ -105,6 +150,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         watchdog?.cancel()
         eventRecorder.end(id, SystemClock.elapsedRealtime())
         clearReadings(DetectorHealth.OFF)
+        resetCameraCheck()
         if (_liveDms.value) {
             drowsinessAnalyzer.reset()
             _dmsState.value = DmsState()
@@ -125,10 +171,12 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         frameTimestamps.clear()
         collisionEstimator.reset()
         _collisionAssessment.value = CollisionAssessment()
+        resetGap()
+        throttleStillPressed = false
         laneTracker.reset()
         _laneState.value = LaneState()
         rawAlert = AlertState()
-        _alertState.value = guardGate(rawAlert, guard.verdict.value)
+        publishAlert()
     }
 
     fun cameraFailed(id: Long) {
@@ -267,8 +315,18 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
             ThreatLevel.CAUTION -> AlertState(AlertLevel.CAUTION, assessment.message + speedSuffix)
             ThreatLevel.NONE -> AlertState(AlertLevel.NONE, "")
         }
-        _alertState.value = guardGate(rawAlert, guard.verdict.value)
+        updateGap(assessment, time)
+        throttleStillPressed = ObdFeature.DRIVER_REACTION in _obdFeatures.value && shouldStrengthen(
+            warningActive = assessment.level != ThreatLevel.NONE,
+            ttcSeconds = assessment.primary?.ttcSeconds,
+            throttle = throttleState()
+        )
+        publishAlert()
         _warningFrames.tryEmit(Unit)
+    }
+
+    private fun publishAlert(verdict: GuardVerdict = guard.verdict.value) {
+        _alertState.value = guardGate(strengthenAlert(rawAlert, throttleStillPressed), verdict)
     }
 
     // ── ADAS-Guard (RA6E2 trust monitor) ──────────────────────────────────────
@@ -277,19 +335,19 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     // alert banner (guard/AdasGuard.kt). Heartbeats are sent only while detection
     // frames keep finishing, so a hung pipeline makes the board alarm by itself.
 
-    /** The collision alert before the guard policy is applied. */
+    /** The collision alert before the throttle reminder and the guard policy are applied. */
     private var rawAlert = AlertState()
 
     // Capture time of the last successful frame, on the elapsedRealtime clock.
     private var lastDoerOutputMs = Long.MIN_VALUE / 2
 
     val guard: AdasGuard = createAdasGuard(app, viewModelScope) {
-        SystemClock.elapsedRealtime() - lastDoerOutputMs < DOER_ALIVE_MS
+        doerAlive(SystemClock.elapsedRealtime(), lastDoerOutputMs, _cameraStatus.value)
     }
 
     init {
         viewModelScope.launch {
-            guard.verdict.collect { _alertState.value = guardGate(rawAlert, it) }
+            guard.verdict.collect { publishAlert(it) }
         }
     }
 
@@ -340,6 +398,13 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
             _isObdSimulated.value, sample?.speedKmh, sample?.speedElapsedMs, fix?.speedKmh, fix?.elapsedMs)
         _speedKmh.value = best.kmh
         _speedSource.value = best.source
+        if (gapSeconds != null && (best.kmh ?: 0) < FollowingGapConfig().minSpeedKmh) resetGap()
+        // Without a camera session there is nothing to save, and the event would be used up for nothing.
+        if (session != null && ObdFeature.HARD_BRAKING in _obdFeatures.value) {
+            val real = realObdSpeed(best)
+            hardBrakes.update(real, if (real == null) null else sample?.speedElapsedMs)
+                ?.let { eventRecorder.trigger(it.reason, now, optional = true) }
+        }
     }
 
     private val _rpm = MutableStateFlow<Int?>(null)
@@ -357,8 +422,116 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     private val _isObdSimulated = MutableStateFlow(false)
     val isObdSimulated: StateFlow<Boolean> = _isObdSimulated.asStateFlow()
 
+    // ── Optional OBD features (ObdFeatures.kt) ────────────────────────────────
+    // All off by default: nothing below then runs or changes what the driver sees.
+
+    /** Read on the analysis thread, so frames are only reduced to a grid when it is needed. */
+    val cameraCheckOn: Boolean get() = ObdFeature.CAMERA_CHECK in _obdFeatures.value
+
+    fun setObdFeature(feature: ObdFeature, enabled: Boolean) {
+        _obdFeatures.value = if (enabled) _obdFeatures.value + feature else _obdFeatures.value - feature
+        preferences.edit().putBoolean(feature.key, enabled).apply()
+        when (feature) {
+            ObdFeature.CAMERA_CHECK -> resetCameraCheck()
+            ObdFeature.FOLLOWING_GAP -> resetGap()
+            ObdFeature.HARD_BRAKING -> hardBrakes.reset()
+            ObdFeature.FOG -> { fogMonitor.reset(); updateFog() }
+            ObdFeature.CAR_HEALTH -> resetCarHealth()
+            ObdFeature.DRIVER_REACTION -> resetReaction()
+        }
+    }
+
+    fun onCameraGrid(id: Long, grid: GrayFrame, time: Long) {
+        if (session != id || !cameraCheckOn) return
+        // As in onDetection: a picture that waited too long says nothing about the present one.
+        if (SystemClock.elapsedRealtime() - time > MAX_FRAME_AGE_MS) return
+        _cameraStatus.value = cameraCheck.update(grid, time, realObdSpeed(SpeedReading(_speedKmh.value, _speedSource.value)))
+        publishChips()
+    }
+
+    private fun resetCameraCheck() {
+        cameraCheck.reset()
+        _cameraStatus.value = CameraStatus.OK
+        publishChips()
+    }
+
+    private fun updateGap(assessment: CollisionAssessment, time: Long) {
+        if (ObdFeature.FOLLOWING_GAP !in _obdFeatures.value) return
+        gapSeconds = followingGap.update(leadVehicle(assessment.threats), _speedKmh.value, time)
+        publishChips()
+    }
+
+    private fun resetGap() {
+        followingGap.reset()
+        gapSeconds = null
+        publishChips()
+    }
+
+    private fun updateFog() {
+        val verdict = guard.verdict.value
+        fogRisk = if (ObdFeature.FOG !in _obdFeatures.value) null
+            else fogMonitor.update(verdict.cabinTempC, verdict.cabinRhPct, telemetrySource?.telemetry?.value?.outsideTempC)
+        publishChips()
+    }
+
+    private fun updateCarHealth(sample: VehicleTelemetry) {
+        if (ObdFeature.CAR_HEALTH !in _obdFeatures.value || _obdState.value != ObdConnectionState.CONNECTED) return
+        carMessages = carHealth.update(sample.coolantC, sample.coolantElapsedMs,
+            sample.batteryVolts, sample.batteryElapsedMs, freshRpm(sample, SystemClock.elapsedRealtime()), sample.faultCodes)
+        publishChips()
+    }
+
+    private fun resetCarHealth() {
+        carHealth.reset()
+        carMessages = emptyList()
+        publishChips()
+    }
+
+    /** Idle is learned again, and the words go at once; the warning itself stays. */
+    private fun resetReaction() {
+        driverReaction.reset()
+        throttleStillPressed = false
+        publishAlert()
+    }
+
+    /** Simulated or missing data reads as UNKNOWN, which changes nothing. */
+    private fun throttleState(): ThrottleState {
+        val now = SystemClock.elapsedRealtime()
+        val sample = telemetrySource?.telemetry?.value
+        if (sample == null || _speedSource.value != SpeedSource.OBD) {
+            return driverReaction.update(null, null, null, null, now)
+        }
+        return driverReaction.update(sample.throttlePct, sample.throttleElapsedMs, freshRpm(sample, now), sample.speedKmh, now)
+    }
+
+    private fun publishChips() {
+        val simulated = _isObdSimulated.value
+        _featureChips.value = buildFeatureChips(
+            camera = _cameraStatus.value,
+            gapSeconds = gapSeconds, gapSimulated = simulated,
+            fog = fogRisk, fogSimulated = simulated || guard.verdict.value.simulated,
+            health = carMessages, healthSimulated = simulated
+        )
+    }
+
+    /** A new or lost car starts from nothing. The camera status stays: it depends on the picture. */
+    private fun resetCarFeatures() {
+        _carSample.value = VehicleTelemetry()
+        hardBrakes.reset()
+        resetReaction()
+        fogMonitor.reset()
+        resetGap()
+        resetCarHealth()
+        updateFog()
+    }
+
     private var telemetrySource: TelemetrySource? = null
     private var telemetryJob: Job? = null
+
+    // Here, not in the first init: collecting starts at once and needs every field above.
+    init {
+        viewModelScope.launch { guard.verdict.collect { updateFog() } }
+    }
 
     /**
      * Connect to a real ELM327: a classic Bluetooth one if the phone is paired with it, otherwise scan
@@ -367,7 +540,11 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     fun connectObd() {
         _isObdSimulated.value = false
         val app = getApplication<Application>()
-        activateSource(if (ObdClassicManager.pairedAdapter(app) != null) ObdClassicManager(app) else ObdBleManager(app))
+        val slowDataWanted = { needsSlowCarData(_obdFeatures.value) }
+        activateSource(
+            if (ObdClassicManager.pairedAdapter(app) != null) ObdClassicManager(app, slowDataWanted)
+            else ObdBleManager(app, slowDataWanted)
+        )
     }
 
     /** Toggle the bench simulator (synthetic speed curve, no hardware). */
@@ -389,6 +566,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         _isObdSimulated.value = false
         _obdState.value = ObdConnectionState.DISCONNECTED
         refreshSpeed()
+        resetCarFeatures()
         _rpm.value = null
         _coolantC.value = null
         _throttlePct.value = null
@@ -398,11 +576,16 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         telemetryJob?.cancel()
         telemetrySource?.stop()
         telemetrySource = source
+        resetCarFeatures()
         telemetryJob = viewModelScope.launch {
             launch {
                 source.connectionState.collect {
                     _obdState.value = it
                     refreshSpeed()
+                    if (it != ObdConnectionState.CONNECTED) {
+                        resetCarHealth()
+                        resetReaction()
+                    }
                 }
             }
             launch {
@@ -411,6 +594,15 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
                     _rpm.value = it.rpm
                     _coolantC.value = it.coolantC
                     _throttlePct.value = it.throttlePct
+                    if (ObdFeature.DRIVER_REACTION in _obdFeatures.value &&
+                        throttleState() != ThrottleState.PRESSED && throttleStillPressed) {
+                        // Released between two frames: the words go at once, the warning stays.
+                        throttleStillPressed = false
+                        publishAlert()
+                    }
+                    updateCarHealth(it)
+                    updateFog()
+                    _carSample.value = it
                 }
             }
             launch { source.lastError.collect { _obdError.value = it } }
@@ -568,7 +760,6 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         if (session == id) _inferenceInfo.value = info
     }
 
-    private val preferences = app.getSharedPreferences("appearance", Application.MODE_PRIVATE)
     private val _isDarkTheme = MutableStateFlow(preferences.getBoolean("dark", true))
     val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
 

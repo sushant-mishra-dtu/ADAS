@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.adas.camcheck.CameraStatus
 import com.example.adas.dms.DmsState
 import com.example.adas.dms.DriverAlertLevel
 import com.example.adas.lane.LaneState
@@ -29,8 +30,13 @@ internal fun selectBanner(
     collision: AdasViewModel.AlertState,
     lane: LaneState,
     driver: DmsState,
-    simulated: Boolean
+    simulated: Boolean,
+    camera: CameraStatus = CameraStatus.OK
 ): AdasViewModel.AlertState {
+    val cameraProblem = cameraMessage(camera)
+    if (collision.level == AdasViewModel.AlertLevel.UNAVAILABLE && cameraProblem != null) {
+        return collision.copy(message = "$cameraProblem · ${collision.message}")
+    }
     if (collision.level != AdasViewModel.AlertLevel.NONE) return collision
     if (!simulated && driver.alert == DriverAlertLevel.DANGER) {
         return AdasViewModel.AlertState(AdasViewModel.AlertLevel.DANGER, driver.message)
@@ -40,6 +46,11 @@ internal fun selectBanner(
     }
     if (!simulated && driver.alert == DriverAlertLevel.CAUTION) {
         return AdasViewModel.AlertState(AdasViewModel.AlertLevel.CAUTION, driver.message)
+    }
+    // Last, so that it never takes the place of a warning.
+    if (cameraProblem != null) {
+        return AdasViewModel.AlertState(AdasViewModel.AlertLevel.UNAVAILABLE,
+            "$cameraProblem · ADAS CANNOT SEE THE ROAD")
     }
     return collision
 }
@@ -52,7 +63,8 @@ fun AlertBanner(viewModel: AdasViewModel) {
     val simulatedSpeed by viewModel.isObdSimulated.collectAsState()
     val driver by viewModel.dmsState.collectAsState()
     val simulated by viewModel.isDmsSimulated.collectAsState()
-    val alertState = selectBanner(collision, shownLane(lane, speed, simulatedSpeed), driver, simulated)
+    val camera by viewModel.cameraStatus.collectAsState()
+    val alertState = selectBanner(collision, shownLane(lane, speed, simulatedSpeed), driver, simulated, camera)
 
     if (alertState.level == AdasViewModel.AlertLevel.NONE) return
     val background = when (alertState.level) {

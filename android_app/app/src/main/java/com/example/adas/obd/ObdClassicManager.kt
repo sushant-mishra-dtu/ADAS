@@ -33,7 +33,10 @@ import java.util.UUID
  * [pairedAdapter].
  */
 @SuppressLint("MissingPermission") // gated by [canConnect]; the UI requests the runtime grants
-class ObdClassicManager(context: Context) : TelemetrySource {
+class ObdClassicManager(
+    context: Context,
+    private val slowDataWanted: () -> Boolean
+) : TelemetrySource {
 
     private val appContext = context.applicationContext
 
@@ -75,7 +78,7 @@ class ObdClassicManager(context: Context) : TelemetrySource {
                 if (isActive) fail("Adapter disconnected")
             }
             try {
-                if (!runElm327Session(link, listener, SystemClock::elapsedRealtime)) {
+                if (!runElm327Session(link, listener, slowDataWanted, SystemClock::elapsedRealtime)) {
                     fail("The adapter does not answer. Unplug it and plug it in again.")
                 }
             } catch (e: IOException) {

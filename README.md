@@ -25,6 +25,7 @@ Led by [Sushant Mishra](https://github.com/sushant-mishra-dtu) · [Contributors]
   - [CameraX Pipeline](#camerax-pipeline)
   - [Inference Engine](#inference-engine)
   - [Detection Overlay](#detection-overlay)
+  - [Car Data Features](#car-data-features-obd2-experimental)
 - [ESP32-P4 Firmware](#esp32-p4-eye-firmware-archived)
 - [Download & Install](#download--install)
 - [Build from Source](#build-from-source)
@@ -248,6 +249,26 @@ val labelColors = mapOf(
 > pipeline) and the original Raspberry Pi Python edge pipeline are **planned/archived**
 > and are no longer part of this repository — see the [Roadmap](#roadmap) (Phase 4).
 > The shipping product is the on-device Android app.
+
+### Car Data Features (OBD2, experimental)
+
+**[`ObdFeatures.kt`](android_app/app/src/main/java/com/example/adas/ObdFeatures.kt)** · Settings → "Car data features · Experimental"
+
+Six switches, all **off by default**. With all of them off the app behaves as before.
+
+| Switch | What it does |
+|---|---|
+| Camera check | From 10 km/h (real OBD speed only): if the picture stays even or unchanged for 1.5 s, the app says CAMERA COVERED or CAMERA PICTURE FROZEN and stops the heartbeat to the ADAS-Guard board, so the board itself raises the alarm. Clears after 0.5 s of a normal, changing picture. A half-covered lens is not detected, heavy blur not reliably. |
+| Following gap | Distance to the vehicle ahead divided by speed, in seconds, from 30 km/h and up to 6 s. Uses GPS speed if the car sends none. The camera distance is a rough estimate: information, not a warning. |
+| Hard braking clips | During a drive, about 0.4 g or more, measured from real OBD speed, saves one clip through the event recorder, then pauses for 20 s. A collision warning keeps its own clip. |
+| Windscreen fog | Cabin temperature and humidity from the ADAS-Guard board plus outside temperature from the car. Shows nothing if the car does not report it. |
+| Car health | Engine temperature, battery voltage and stored fault codes. Does not guess causes. |
+| Throttle reminder | Adds words to a collision warning that is already showing while the throttle is still pressed. Cannot hide or delay one. It reads the throttle valve, not the pedal, so it may be wrong on diesel cars. |
+
+- Simulated OBD data never triggers a real warning, and what these features show from it is marked SIM. The simulator is for the bench only: while it runs the app has no real speed, GPS included, so lane warnings stay off.
+- Windscreen fog and Car health need extra requests (`ATDPN` once, `0146`, `ATRV`, `0101`, and `03` if there are codes), sent only while one of the two is on: about one every 10 s, in place of another request, so speed is asked for as often as before. One that fails twice in a row is dropped until the car reconnects.
+- [`tools/camera_check/camera_check.py`](tools/camera_check/camera_check.py) runs the same rules on saved event clips: `python tools/camera_check/camera_check.py <folder> --speed 30` (add `--fps <n>` for plain folders of JPEGs). 65 of our own daytime clips (not in this repository; 6863 frames, speed assumed to be 30 km/h) gave no false alarm. No real night or tunnel footage has been checked.
+- Tested with JVM unit tests and a scripted adapter only. **The OBD adapter has not been tested with the app in a car.** For the first drive use [CAR_TEST_CHECKLIST.md](CAR_TEST_CHECKLIST.md): a second person does the checks, never the driver.
 
 ---
 

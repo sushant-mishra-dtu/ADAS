@@ -245,4 +245,41 @@ class EventBufferTest {
         assertTrue(payloads.contains(0))
         assertTrue(payloads.any { it >= 100 })
     }
+
+    @Test
+    fun `an optional clip never costs a warning its clip`() {
+        val afterwards = EventBuffer<Int>()
+        assertTrue(afterwards.trigger("HARD BRAKING", 1_000L, optional = true))
+        assertNotNull(afterwards.add(1, 60_000L))
+        assertFalse(afterwards.trigger("HARD BRAKING", 60_100L, optional = true))
+        assertTrue(afterwards.trigger("DANGER", 60_100L))
+
+        val during = EventBuffer<Int>()
+        during.trigger("HARD BRAKING", 1_000L, optional = true)
+        during.trigger("DANGER", 1_500L)
+        during.trigger("HARD BRAKING", 2_000L, optional = true)
+        assertEquals("DANGER", during.add(1, 60_000L)!!.reason)
+        assertFalse("a warning clip keeps its cooldown", during.trigger("DANGER", 60_100L))
+    }
+
+    @Test
+    fun `an optional trigger does not move a warning clip or its cooldown`() {
+        val buffer = EventBuffer<Int>()
+        buffer.trigger("DANGER A", 0L)
+        assertFalse(buffer.trigger("HARD BRAKING", 3_000L, optional = true))
+        assertEquals("DANGER A", buffer.add(1, 4_000L)!!.reason)
+        assertTrue(buffer.trigger("DANGER B", 10_000L))
+    }
+
+    @Test
+    fun `a warning that takes over an optional clip brings its own time and length`() {
+        val buffer = EventBuffer<Int>()
+        buffer.trigger("HARD BRAKING", 0L, optional = true)
+        for (t in 3_000L..29_000L step 1_000L) {
+            buffer.trigger("DANGER", t)
+            buffer.add(1, t)
+        }
+        assertNull(buffer.add(2, 30_000L))
+        assertEquals(3_000L, buffer.add(3, 33_000L)!!.triggeredAtMs)
+    }
 }

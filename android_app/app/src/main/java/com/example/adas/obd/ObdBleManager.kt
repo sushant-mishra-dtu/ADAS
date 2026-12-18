@@ -41,7 +41,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * run sequentially through one [Elm327Link]; [runElm327Session] does the polling.
  */
 @SuppressLint("MissingPermission") // callers gated by [hasBtPermission]; UI requests the runtime grants
-class ObdBleManager(context: Context) : TelemetrySource {
+class ObdBleManager(
+    context: Context,
+    private val slowDataWanted: () -> Boolean
+) : TelemetrySource {
 
     private val appContext = context.applicationContext
 
@@ -217,7 +220,7 @@ class ObdBleManager(context: Context) : TelemetrySource {
             // Proceed even if the CCCD write isn't confirmed — some stacks notify anyway.
             withTimeoutOrNull(DESCRIPTOR_TIMEOUT_MS) { ready.await() }
 
-            if (!runElm327Session(elm, listener, SystemClock::elapsedRealtime)) {
+            if (!runElm327Session(elm, listener, slowDataWanted, SystemClock::elapsedRealtime)) {
                 fail("The adapter does not answer. Unplug it and plug it in again.")
             }
         }
