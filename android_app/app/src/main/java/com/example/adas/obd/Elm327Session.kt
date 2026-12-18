@@ -91,14 +91,19 @@ suspend fun runElm327Session(
         },
     )
     var nextSecondary = 0
+    var mayHaveRestarted = false
     while (true) {
         // With automatic protocol selection the first request makes the adapter try every bus, which
         // takes several seconds, and any byte sent meanwhile aborts the search ("STOPPED"). So ask
         // once with a long timeout, and poll at the normal rate only after the car has answered.
         while (link.send(PID_SUPPORTED, SEARCH_TIMEOUT_MS)?.let(::isCarAnswering) != true) {
             listener.onWaitingForCar()
+            mayHaveRestarted = true
             delay(SEARCH_RETRY_MS)
         }
+        // Starting the engine can pull the voltage down so far that the adapter restarts ("LV RESET")
+        // and forgets its settings. It keeps the protocol, so that is not searched for again.
+        if (mayHaveRestarted) for (command in FORMAT_COMMANDS) link.send(command, CMD_TIMEOUT_MS)
         // ATDPN until it is answered, twice at most per connection: Mode 03
         // replies are laid out differently on CAN than on the older protocols.
         var canProtocol: Boolean? = null
@@ -242,6 +247,7 @@ suspend fun runElm327Session(
         }
         listener.onTelemetry { VehicleTelemetry() }
         listener.onWaitingForCar()
+        mayHaveRestarted = true
     }
 }
 
@@ -258,7 +264,9 @@ private const val PID_STORED_CODES = "0101"
 private const val CMD_PROTOCOL = "ATDPN"
 private const val CMD_BATTERY = "ATRV"
 private const val CMD_CODES = "03"
-private val INIT_COMMANDS = listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATSP0")
+/** No echo, no line feeds, no spaces. */
+private val FORMAT_COMMANDS = listOf("ATE0", "ATL0", "ATS0")
+private val INIT_COMMANDS = listOf("ATZ") + FORMAT_COMMANDS + "ATSP0"
 private const val INIT_TIMEOUT_MS = 5_000L
 private const val INIT_GAP_MS = 120L
 private const val SEARCH_TIMEOUT_MS = 15_000L
