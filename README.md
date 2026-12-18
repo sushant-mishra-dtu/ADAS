@@ -265,10 +265,10 @@ Six switches, all **off by default**. With all of them off the app behaves as be
 | Car health | Engine temperature, battery voltage and stored fault codes. Does not guess causes. |
 | Throttle reminder | Adds words to a collision warning that is already showing while the throttle is still pressed. Cannot hide or delay one. It reads the throttle valve, not the pedal, so it may be wrong on diesel cars. |
 
-- Simulated OBD data never triggers a real warning, and what these features show from it is marked SIM. The simulator is for the bench only: while it runs the app has no real speed, GPS included, so lane warnings stay off.
+- Simulated OBD data never triggers a real warning, and what these features show from it is marked SIM. While the simulator runs, collision and lane warnings use the GPS speed only.
 - Windscreen fog and Car health need extra requests (`ATDPN` once, `0146`, `ATRV`, `0101`, and `03` if there are codes), sent only while one of the two is on: about one every 10 s, in place of another request, so speed is asked for as often as before. One that fails twice in a row is dropped until the car reconnects.
 - [`tools/camera_check/camera_check.py`](tools/camera_check/camera_check.py) runs the same rules on saved event clips: `python tools/camera_check/camera_check.py <folder> --speed 30` (add `--fps <n>` for plain folders of JPEGs). 65 of our own daytime clips (not in this repository; 6863 frames, speed assumed to be 30 km/h) gave no false alarm. No real night or tunnel footage has been checked.
-- Tested with JVM unit tests and a scripted adapter only. **The OBD adapter has not been tested with the app in a car.** For the first drive use [CAR_TEST_CHECKLIST.md](CAR_TEST_CHECKLIST.md): a second person does the checks, never the driver.
+- Tested with JVM unit tests, a scripted adapter, and (build `a8aa642`) on a phone with simulated speed and the ADAS-Guard board: each switch alone and all six together. **The OBD adapter has not been tested with the app in a car.** For the first drive use [CAR_TEST_CHECKLIST.md](CAR_TEST_CHECKLIST.md): a second person does the checks, never the driver.
 
 ---
 
