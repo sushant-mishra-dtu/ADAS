@@ -69,16 +69,25 @@ class SimulatedTelemetrySource : TelemetrySource {
                 }
                 // Exponential warm-up toward operating temperature (~90 °C in ~1 min).
                 coolant += (WARM_COOLANT_C - coolant) * COOLANT_WARMUP_RATE
+                val elapsedMs = android.os.SystemClock.elapsedRealtime()
+                val throttlePct = when {
+                    accelerating -> 35
+                    current > 0.5 -> 13 // cruise
+                    else -> 0
+                }
                 _telemetry.value = VehicleTelemetry(
                     speedKmh = current.roundToInt(),
-                    speedElapsedMs = android.os.SystemClock.elapsedRealtime(),
+                    speedElapsedMs = elapsedMs,
                     rpm = rpmFor(current),
                     coolantC = coolant.roundToInt(),
-                    throttlePct = when {
-                        accelerating -> 35
-                        current > 0.5 -> 13 // cruise
-                        else -> 0
-                    },
+                    throttlePct = throttlePct,
+                    throttleElapsedMs = elapsedMs,
+                    rpmElapsedMs = elapsedMs,
+                    coolantElapsedMs = elapsedMs,
+                    outsideTempC = 24,
+                    batteryVolts = 12.6f,
+                    batteryElapsedMs = elapsedMs,
+                    faultCodes = emptyList(),
                     updatedAtMs = System.currentTimeMillis()
                 )
                 delay(TICK_MS)

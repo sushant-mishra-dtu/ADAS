@@ -47,7 +47,21 @@ data class VehicleTelemetry(
     val coolantC: Int? = null,
     val throttlePct: Int? = null,
     val updatedAtMs: Long = 0L,
-    val speedElapsedMs: Long? = null
+    val speedElapsedMs: Long? = null,
+    /** When [throttlePct] was read, on the same clock as [speedElapsedMs]. */
+    val throttleElapsedMs: Long? = null,
+    /** When [rpm] was read, same clock: a value the car stopped sending must not count for ever. */
+    val rpmElapsedMs: Long? = null,
+    /** When [coolantC] was read, same clock. */
+    val coolantElapsedMs: Long? = null,
+    /** Outside air temperature (°C), PID 0146. Null when the car does not support it. */
+    val outsideTempC: Int? = null,
+    /** Adapter supply voltage (ATRV). */
+    val batteryVolts: Float? = null,
+    /** When [batteryVolts] was read, same clock: it is asked for only every 20 to 40 s. */
+    val batteryElapsedMs: Long? = null,
+    /** Stored fault codes such as "P0301". Null = not read, empty = the car reports none. */
+    val faultCodes: List<String>? = null
 )
 
 /**
