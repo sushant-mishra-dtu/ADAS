@@ -43,8 +43,11 @@
         android:windowSoftInputMode="adjustResize"
         android:usesCleartextTraffic="false"
         android:theme="@style/Theme.ADAS">
+        <!-- One copy only: a second one, opened from the installer or adb, would leave the first holding the
+             guard board's Bluetooth link, and the board takes one phone at a time. -->
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTask"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
