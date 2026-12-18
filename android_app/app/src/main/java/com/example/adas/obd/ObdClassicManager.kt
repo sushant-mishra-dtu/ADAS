@@ -16,10 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.UUID
@@ -40,62 +37,61 @@ class ObdClassicManager(
 
     private val appContext = context.applicationContext
 
-    private val _connectionState = MutableStateFlow(ObdConnectionState.DISCONNECTED)
-    override val connectionState: StateFlow<ObdConnectionState> = _connectionState.asStateFlow()
-
-    private val _telemetry = MutableStateFlow(VehicleTelemetry())
-    override val telemetry: StateFlow<VehicleTelemetry> = _telemetry.asStateFlow()
-
-    private val _lastError = MutableStateFlow<String?>(null)
-    override val lastError: StateFlow<String?> = _lastError.asStateFlow()
+    private val state = ObdSourceState()
+    override val connectionState: StateFlow<ObdConnectionState> = state.connectionState
+    override val telemetry: StateFlow<VehicleTelemetry> = state.telemetry
+    override val lastError: StateFlow<String?> = state.lastError
 
     private var scope: CoroutineScope? = null
     @Volatile private var socket: BluetoothSocket? = null
 
-    override fun start() {
+    @Synchronized override fun start() {
         if (scope != null) return
-        _lastError.value = null
+        val session = state.begin()
         val device = pairedAdapter(appContext)
         if (device == null) {
-            fail("No paired adapter found")
+            fail(session, "No paired adapter found")
             return
         }
         // Connecting, reading and writing all block, so everything runs on the IO dispatcher.
         val s = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = s
-        _connectionState.value = ObdConnectionState.CONNECTING
+        session.enter(ObdConnectionState.CONNECTING)
         s.launch {
-            val open = connect(device)
+            val open = connect(device, session)
             if (open == null) {
-                if (isActive) fail("Could not reach ${device.name}. Check that it is plugged in and the ignition is on.")
+                fail(session, "Could not reach ${device.name}. Check that it is plugged in and the ignition is on.")
                 return@launch
             }
-            _connectionState.value = ObdConnectionState.INITIALIZING
+            session.enter(ObdConnectionState.INITIALIZING)
             val output = open.outputStream
             val link = Elm327Link { output.write(it); output.flush() }
             launch {
                 readUntilClosed(open, link)
-                if (isActive) fail("Adapter disconnected")
+                fail(session, "Adapter disconnected")
             }
             try {
-                if (!runElm327Session(link, listener, slowDataWanted, SystemClock::elapsedRealtime)) {
-                    fail("The adapter does not answer. Unplug it and plug it in again.")
+                if (!runElm327Session(link, session, slowDataWanted, SystemClock::elapsedRealtime)) {
+                    fail(session, "The adapter does not answer. Unplug it and plug it in again.")
                 }
             } catch (e: IOException) {
-                if (isActive) fail("Adapter disconnected")
+                fail(session, "Adapter disconnected")
             }
         }
     }
 
-    override fun stop() {
+    @Synchronized override fun stop() {
+        state.end()
+        release()
+    }
+
+    private fun release() {
         scope?.cancel()
         scope = null
         closeSocket() // also ends a blocked connect() or read()
-        _telemetry.value = VehicleTelemetry()
-        _connectionState.value = ObdConnectionState.DISCONNECTED
     }
 
-    private suspend fun connect(device: BluetoothDevice): BluetoothSocket? {
+    private suspend fun connect(device: BluetoothDevice, session: ObdSourceState.Session): BluetoothSocket? {
         // Clones differ in what they accept: the standard secure channel, an unauthenticated one, or only
         // RFCOMM channel 1 because their service record is missing. The last has no public API.
         val ways = listOf<() -> BluetoothSocket?>(
@@ -108,17 +104,24 @@ class ObdClassicManager(
         )
         for ((i, open) in ways.withIndex()) {
             kotlin.coroutines.coroutineContext.ensureActive()
+            var candidate: BluetoothSocket? = null
             try {
-                val candidate = open() ?: continue
-                socket = candidate
+                candidate = open() ?: continue
+                if (!adopt(candidate, session)) return null
                 candidate.connect()
                 return candidate
             } catch (e: Exception) {
                 Log.w(TAG, "connect way ${i + 1} failed: ${e.message}")
-                closeSocket()
+                try { candidate?.close() } catch (_: IOException) {}
             }
         }
         return null
+    }
+
+    /** Makes [candidate] the socket that [stop] closes, unless [stop] has already run: then nobody else would. */
+    @Synchronized private fun adopt(candidate: BluetoothSocket, session: ObdSourceState.Session): Boolean {
+        if (session.isCurrent) socket = candidate else candidate.close()
+        return session.isCurrent
     }
 
     private fun readUntilClosed(open: BluetoothSocket, link: Elm327Link) {
@@ -140,27 +143,12 @@ class ObdClassicManager(
         socket = null
     }
 
-    private val listener = object : Elm327Listener {
-        override fun onCarConnected() {
-            _lastError.value = null
-            _connectionState.value = ObdConnectionState.CONNECTED
-        }
-
-        override fun onWaitingForCar() {
-            _lastError.value = WAITING_FOR_CAR
-            _connectionState.value = ObdConnectionState.INITIALIZING
-        }
-
-        override fun onTelemetry(transform: (VehicleTelemetry) -> VehicleTelemetry) {
-            _telemetry.value = transform(_telemetry.value).copy(updatedAtMs = System.currentTimeMillis())
-        }
-    }
-
-    private fun fail(reason: String) {
+    /** Ends [session] with an error. One that is already over changes nothing, above all not its successor. */
+    @Synchronized private fun fail(session: ObdSourceState.Session, reason: String) {
+        if (!session.isCurrent) return
         Log.w(TAG, "OBD error: $reason")
-        stop()
-        _lastError.value = reason
-        _connectionState.value = ObdConnectionState.ERROR
+        session.fail(reason)
+        release()
     }
 
     companion object {
