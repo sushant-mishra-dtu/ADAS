@@ -295,7 +295,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
         val assessment = collisionEstimator.updateScored(
             detections = scored,
             nowMs = time,
-            egoSpeedKmh = _speedKmh.value.takeUnless { _isObdSimulated.value },
+            egoSpeedKmh = _warningSpeed.value.kmh,
             leftLane = lane.left,
             rightLane = lane.right
         )
@@ -308,7 +308,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
             eventRecorder.trigger(assessment.message, time)
         }
 
-        val speed = _speedKmh.value.takeUnless { _isObdSimulated.value }
+        val speed = _warningSpeed.value.kmh
         val speedSuffix = if (speed != null) "  ·  $speed km/h" else ""
         rawAlert = when (assessment.level) {
             ThreatLevel.DANGER -> AlertState(AlertLevel.DANGER, assessment.message + speedSuffix)
@@ -364,7 +364,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     /** Fitted lane boundaries from the analyzer; either may be null. */
     fun updateLane(id: Long, left: LaneLine?, right: LaneLine?) {
         if (id != session || _health.value != DetectorHealth.RUNNING) return
-        _laneState.value = laneTracker.update(left, right, _speedKmh.value)
+        _laneState.value = laneTracker.update(left, right, _warningSpeed.value.kmh)
     }
 
     // ── Event recording (REC) ─────────────────────────────────────────────────
@@ -390,6 +390,10 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
     private val _speedSource = MutableStateFlow(SpeedSource.UNKNOWN)
     val speedSource = _speedSource.asStateFlow()
 
+    /** Never simulated: see [warningSpeed]. */
+    private val _warningSpeed = MutableStateFlow(SpeedReading())
+    internal val warningSpeed: StateFlow<SpeedReading> = _warningSpeed.asStateFlow()
+
     private fun refreshSpeed(now: Long = SystemClock.elapsedRealtime()) {
         val source = telemetrySource
         val sample = source?.telemetry?.value
@@ -398,6 +402,7 @@ class AdasViewModel(app: Application) : AndroidViewModel(app) {
             _isObdSimulated.value, sample?.speedKmh, sample?.speedElapsedMs, fix?.speedKmh, fix?.elapsedMs)
         _speedKmh.value = best.kmh
         _speedSource.value = best.source
+        _warningSpeed.value = warningSpeed(best, now, fix?.speedKmh, fix?.elapsedMs)
         if (gapSeconds != null && (best.kmh ?: 0) < FollowingGapConfig().minSpeedKmh) resetGap()
         // Without a camera session there is nothing to save, and the event would be used up for nothing.
         if (session != null && ObdFeature.HARD_BRAKING in _obdFeatures.value) {
