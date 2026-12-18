@@ -422,6 +422,44 @@ class ObdSlowDataTest {
         assertEquals(2, adapter.count("ATDPN"))
     }
 
+    @Test
+    fun `settings an adapter may have lost are sent again when the car is back`() = runTest {
+        val adapter = ScriptedAdapter(this, { testScheduler.currentTime })
+        val session = launch { runElm327Session(adapter.link, Recorder(), { false }) { testScheduler.currentTime } }
+        advanceTimeBy(10_000)
+        assertEquals(1, adapter.count("ATE0"))
+        adapter.carPresent = false
+        advanceTimeBy(20_000)
+        adapter.carPresent = true
+        advanceTimeBy(10_000)
+        session.cancel()
+        for (command in listOf("ATE0", "ATL0", "ATS0")) assertEquals(command, 2, adapter.count(command))
+        // No full reset and no new protocol search: both would only cost time.
+        for (command in listOf("ATZ", "ATSP0")) assertEquals(command, 1, adapter.count(command))
+        assertEquals(0, adapter.aborted)
+    }
+
+    @Test
+    fun `an adapter back at its defaults is still understood`() = runTest {
+        // Echo, line feeds and spaces, as after a restart that was too short to lose the car.
+        val adapter = ScriptedAdapter(this, { testScheduler.currentTime })
+        adapter.protocolReply = "ATDPN\r\nA6"
+        adapter.replies += mapOf(
+            "0100" to "0100\r\n41 00 BE 3E B8 11 ", "010D" to "010D\r\n41 0D 3C ", "010C" to "010C\r\n41 0C 0C 80 ",
+            "0105" to "0105\r\n41 05 7B ", "0111" to "0111\r\n41 11 80 ", "0146" to "0146\r\n41 46 40 ",
+            "ATRV" to "ATRV\r\n12.6V", "0101" to "0101\r\n41 01 81 07 65 04 ", "03" to "03\r\n43 01 03 01 "
+        )
+        val seen = Recorder()
+        val session = launch { runElm327Session(adapter.link, seen) { testScheduler.currentTime } }
+        advanceTimeBy(75_000)
+        session.cancel()
+        with(seen.telemetry) {
+            assertEquals(listOf(60, 800, 83, 50, 24), listOf(speedKmh, rpm, coolantC, throttlePct, outsideTempC))
+            assertEquals(12.6f, batteryVolts!!, 1e-4f)
+            assertEquals(listOf("P0301"), faultCodes)
+        }
+    }
+
     // -- Session: fault codes ---------------------------------------------
 
     @Test

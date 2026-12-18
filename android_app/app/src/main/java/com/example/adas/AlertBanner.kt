@@ -59,12 +59,11 @@ internal fun selectBanner(
 fun AlertBanner(viewModel: AdasViewModel) {
     val collision by viewModel.alertState.collectAsState()
     val lane by viewModel.laneState.collectAsState()
-    val speed by viewModel.speedKmh.collectAsState()
-    val simulatedSpeed by viewModel.isObdSimulated.collectAsState()
+    val speed by viewModel.warningSpeed.collectAsState()
     val driver by viewModel.dmsState.collectAsState()
     val simulated by viewModel.isDmsSimulated.collectAsState()
     val camera by viewModel.cameraStatus.collectAsState()
-    val alertState = selectBanner(collision, shownLane(lane, speed, simulatedSpeed), driver, simulated, camera)
+    val alertState = selectBanner(collision, shownLane(lane, speed.kmh, speed.source == SpeedSource.SIM), driver, simulated, camera)
 
     if (alertState.level == AdasViewModel.AlertLevel.NONE) return
     val background = when (alertState.level) {

@@ -68,7 +68,7 @@ private fun AdasViewModel.currentWarning(): SpokenWarning? {
     return spokenWarning(
         alertState.value.level,
         collisionAssessment.value.primary?.label,
-        shownLane(laneState.value, speedKmh.value, isObdSimulated.value).departure,
+        warningSpeed.value.let { shownLane(laneState.value, it.kmh, it.source == SpeedSource.SIM) }.departure,
         dmsState.value.warning,
         isDmsSimulated.value
     )

@@ -24,9 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -48,137 +46,144 @@ class ObdBleManager(
 
     private val appContext = context.applicationContext
 
-    private val _connectionState = MutableStateFlow(ObdConnectionState.DISCONNECTED)
-    override val connectionState: StateFlow<ObdConnectionState> = _connectionState.asStateFlow()
-
-    private val _telemetry = MutableStateFlow(VehicleTelemetry())
-    override val telemetry: StateFlow<VehicleTelemetry> = _telemetry.asStateFlow()
-
-    private val _lastError = MutableStateFlow<String?>(null)
-    override val lastError: StateFlow<String?> = _lastError.asStateFlow()
+    private val state = ObdSourceState()
+    override val connectionState: StateFlow<ObdConnectionState> = state.connectionState
+    override val telemetry: StateFlow<VehicleTelemetry> = state.telemetry
+    override val lastError: StateFlow<String?> = state.lastError
 
     private var scope: CoroutineScope? = null
     private var scanner: BluetoothLeScanner? = null
+    private var scanCallback: ScanCallback? = null
     private var gatt: BluetoothGatt? = null
-    private var writeChar: BluetoothGattCharacteristic? = null
-    private var notifyChar: BluetoothGattCharacteristic? = null
 
     @Volatile private var link: Elm327Link? = null
     private var descriptorWritten: CompletableDeferred<Boolean>? = null
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
-    override fun start() {
+    @Synchronized override fun start() {
         if (scope != null) return
-        _lastError.value = null
+        val session = state.begin()
 
         if (!hasBtPermission()) {
-            fail("Bluetooth permission not granted")
+            fail(session, "Bluetooth permission not granted")
             return
         }
         val manager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = manager?.adapter
         if (adapter == null || !adapter.isEnabled) {
-            fail("Bluetooth is off")
+            fail(session, "Bluetooth is off")
             return
         }
         val leScanner = adapter.bluetoothLeScanner
         if (leScanner == null) {
-            fail("BLE not available")
+            fail(session, "BLE not available")
             return
         }
 
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = s
         scanner = leScanner
-        _connectionState.value = ObdConnectionState.SCANNING
+        session.enter(ObdConnectionState.SCANNING)
+        val callback = scanCallback(session).also { scanCallback = it }
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
         // No service filter: many ELM327 adapters don't advertise their service
         // UUID. Match by advertised name in the callback instead.
-        leScanner.startScan(null, settings, scanCallback)
+        leScanner.startScan(null, settings, callback)
 
         s.launch {
             delay(SCAN_TIMEOUT_MS)
-            if (_connectionState.value == ObdConnectionState.SCANNING) {
-                fail("No adapter found. Pair a classic ELM327 in the phone's Bluetooth settings first (PIN 1234 or 0000).")
+            if (scanEnded(session)) {
+                fail(session, "No adapter found. Pair a classic ELM327 in the phone's Bluetooth settings first (PIN 1234 or 0000).")
             }
         }
     }
 
-    override fun stop() {
+    @Synchronized override fun stop() {
+        state.end()
+        release()
+    }
+
+    private fun release() {
         scope?.cancel()
         scope = null
-        try { scanner?.stopScan(scanCallback) } catch (_: Exception) {}
-        scanner = null
+        stopScan()
         try {
             gatt?.disconnect()
             gatt?.close()
         } catch (_: Exception) {}
         gatt = null
-        writeChar = null
-        notifyChar = null
         link = null
-        _telemetry.value = VehicleTelemetry()
-        _connectionState.value = ObdConnectionState.DISCONNECTED
     }
 
     // ── Scanning ──────────────────────────────────────────────────────────────
 
-    private val scanCallback = object : ScanCallback() {
+    private fun stopScan() {
+        try { scanCallback?.let { scanner?.stopScan(it) } } catch (_: Exception) {}
+        scanner = null
+        scanCallback = null
+    }
+
+    /** True for one caller only, the first match or the timeout: both end the scan, on different threads. */
+    @Synchronized private fun scanEnded(session: ObdSourceState.Session): Boolean {
+        if (!session.isCurrent || scanner == null) return false
+        stopScan()
+        return true
+    }
+
+    private fun scanCallback(session: ObdSourceState.Session) = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val name = try {
                 result.device.name ?: result.scanRecord?.deviceName
             } catch (_: SecurityException) { null } ?: return
             if (!isElm327Name(name)) return
+            if (!scanEnded(session)) return
             Log.d(TAG, "Found candidate adapter: $name")
-            try { scanner?.stopScan(this) } catch (_: Exception) {}
-            connect(result.device)
+            connect(result.device, session)
         }
 
         override fun onScanFailed(errorCode: Int) {
-            fail("BLE scan failed (code $errorCode)")
+            fail(session, "BLE scan failed (code $errorCode)")
         }
     }
 
-    private fun connect(device: BluetoothDevice) {
-        _connectionState.value = ObdConnectionState.CONNECTING
-        gatt = device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+    @Synchronized private fun connect(device: BluetoothDevice, session: ObdSourceState.Session) {
+        if (!session.isCurrent) return
+        session.enter(ObdConnectionState.CONNECTING)
+        gatt = device.connectGatt(appContext, false, gattCallback(session), BluetoothDevice.TRANSPORT_LE)
     }
 
     // ── GATT callbacks ────────────────────────────────────────────────────────
 
-    private val gattCallback = object : android.bluetooth.BluetoothGattCallback() {
+    private fun gattCallback(session: ObdSourceState.Session) = object : android.bluetooth.BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (!session.isCurrent) return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 Log.d(TAG, "GATT connected, discovering services")
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                if (scope != null && _connectionState.value != ObdConnectionState.DISCONNECTED) {
-                    fail("Adapter disconnected")
-                }
+                fail(session, "Adapter disconnected")
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                fail("Service discovery failed ($status)")
+                fail(session, "Service discovery failed ($status)")
                 return
             }
             val pair = pickCharacteristics(g)
             if (pair == null) {
-                fail("No compatible ELM327 GATT service")
+                fail(session, "No compatible ELM327 GATT service")
                 return
             }
-            notifyChar = pair.notify
-            writeChar = pair.write
             Log.d(TAG, "Using notify=${pair.notify.uuid} write=${pair.write.uuid}")
-            startSession(g)
+            startSession(g, pair, session)
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            descriptorWritten?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            if (session.isCurrent) descriptorWritten?.complete(status == BluetoothGatt.GATT_SUCCESS)
         }
 
         // API 33+ delivers the value directly.
@@ -186,7 +191,7 @@ class ObdBleManager(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
-        ) = handleIncoming(value)
+        ) = handleIncoming(session, value)
 
         // Pre-33 path.
         @Deprecated("Deprecated in API 33")
@@ -194,51 +199,34 @@ class ObdBleManager(
         override fun onCharacteristicChanged(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
-        ) = handleIncoming(characteristic.value)
+        ) = handleIncoming(session, characteristic.value)
     }
 
-    private fun handleIncoming(bytes: ByteArray?) {
-        if (bytes != null) link?.onBytes(bytes)
+    private fun handleIncoming(session: ObdSourceState.Session, bytes: ByteArray?) {
+        if (bytes != null && session.isCurrent) link?.onBytes(bytes)
     }
 
     // ── Session: init handshake + poll loop ───────────────────────────────────
 
-    private fun startSession(g: BluetoothGatt) {
+    @Synchronized private fun startSession(g: BluetoothGatt, chars: CharPair, session: ObdSourceState.Session) {
+        if (!session.isCurrent) return
         val s = scope ?: return
-        val notify = notifyChar ?: return
-        val write = writeChar ?: return
         s.launch {
-            val elm = Elm327Link { writeToCharacteristic(g, write, it) }
+            val elm = Elm327Link { writeToCharacteristic(g, chars.write, it) }
             link = elm
-            _connectionState.value = ObdConnectionState.INITIALIZING
+            session.enter(ObdConnectionState.INITIALIZING)
             val ready = CompletableDeferred<Boolean>()
             descriptorWritten = ready
-            if (!enableNotifications(g, notify)) {
-                fail("Could not enable notifications")
+            if (!enableNotifications(g, chars.notify)) {
+                fail(session, "Could not enable notifications")
                 return@launch
             }
             // Proceed even if the CCCD write isn't confirmed — some stacks notify anyway.
             withTimeoutOrNull(DESCRIPTOR_TIMEOUT_MS) { ready.await() }
 
-            if (!runElm327Session(elm, listener, slowDataWanted, SystemClock::elapsedRealtime)) {
-                fail("The adapter does not answer. Unplug it and plug it in again.")
+            if (!runElm327Session(elm, session, slowDataWanted, SystemClock::elapsedRealtime)) {
+                fail(session, "The adapter does not answer. Unplug it and plug it in again.")
             }
-        }
-    }
-
-    private val listener = object : Elm327Listener {
-        override fun onCarConnected() {
-            _lastError.value = null
-            _connectionState.value = ObdConnectionState.CONNECTED
-        }
-
-        override fun onWaitingForCar() {
-            _lastError.value = WAITING_FOR_CAR
-            _connectionState.value = ObdConnectionState.INITIALIZING
-        }
-
-        override fun onTelemetry(transform: (VehicleTelemetry) -> VehicleTelemetry) {
-            _telemetry.value = transform(_telemetry.value).copy(updatedAtMs = System.currentTimeMillis())
         }
     }
 
@@ -322,11 +310,12 @@ class ObdBleManager(
         }
     }
 
-    private fun fail(reason: String) {
+    /** Ends [session] with an error. One that is already over changes nothing, above all not its successor. */
+    @Synchronized private fun fail(session: ObdSourceState.Session, reason: String) {
+        if (!session.isCurrent) return
         Log.w(TAG, "OBD error: $reason")
-        stop()
-        _lastError.value = reason
-        _connectionState.value = ObdConnectionState.ERROR
+        session.fail(reason)
+        release()
     }
 
     private companion object {
