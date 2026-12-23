@@ -8,7 +8,6 @@
 [![Kotlin](https://img.shields.io/badge/Language-Kotlin-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](#tech-stack)
 [![TFLite](https://img.shields.io/badge/Inference-TensorFlow%20Lite-FF6F00?style=for-the-badge&logo=tensorflow&logoColor=white)](#inference-engine)
 [![CameraX](https://img.shields.io/badge/Camera-CameraX%201.4-4285F4?style=for-the-badge&logo=google&logoColor=white)](#camerax-pipeline)
-[![APK](https://img.shields.io/badge/Download-Debug%20APK%20%7E27MB-4CAF50?style=for-the-badge)](#download--install)
 
 Led by [Sushant Mishra](https://github.com/sushant-mishra-dtu) · [Contributors](#contributors)
 
@@ -27,9 +26,9 @@ Led by [Sushant Mishra](https://github.com/sushant-mishra-dtu) · [Contributors]
   - [Detection Overlay](#detection-overlay)
   - [Car Data Features](#car-data-features-obd2-experimental)
 - [ESP32-P4 Firmware](#esp32-p4-eye-firmware-archived)
-- [Download & Install](#download--install)
 - [Build from Source](#build-from-source)
-- [Plugging in a Real Model](#plugging-in-a-real-tflite-model)
+- [Install](#install)
+- [Changing the Model](#changing-the-model)
 - [Tech Stack](#tech-stack)
 - [Roadmap](#roadmap)
 - [Contributors](#contributors)
@@ -86,7 +85,7 @@ flowchart TB
         direction TB
         CAM["Rear Camera\nMIPI Sensor"]:::camera
         CX["CameraX\nImageAnalysis"]:::camera
-        FA["FrameAnalyzer\nBackground Coroutine"]:::camera
+        FA["FrameAnalyzer\nAnalysis Executor"]:::camera
         IE["InferenceEngine\nTFLite INT8 · YOLOv9-t @ 320px"]:::ml
         DET["Detection Results\nlabel · confidence · boundingBox"]:::ml
         OV["DetectionOverlay\nCompose Canvas · Transparent"]:::overlay
@@ -123,9 +122,9 @@ flowchart LR
     ANAL["ImageAnalysis\nuse-case"]:::hw
     PROXY["ImageProxy\nYUV_420_888"]:::thread
     BMP["Bitmap\nConversion\ntoBitmap"]:::thread
-    INF["TFLite\nInterpreter\nDispatchers.Default"]:::infer
-    FILT{"Confidence\n≥ 0.4?"}:::gate
-    OVER["DetectionOverlay\nCompose Canvas\nDispatchers.Main"]:::ui
+    INF["LiteRT\nInterpreter\nAnalysis Executor"]:::infer
+    FILT{"Confidence\n≥ 0.30?"}:::gate
+    OVER["DetectionOverlay\nCompose Canvas\nMain Thread"]:::ui
     DROP["Drop Frame"]:::gate
 
     CAM --> ANAL --> PROXY --> BMP --> INF --> FILT
@@ -133,7 +132,10 @@ flowchart LR
     FILT -- No --> DROP
 ```
 
-### Cloud Anomaly Scoring Pipeline
+### Cloud Anomaly Scoring Pipeline (design)
+
+This is the target design. Ingestion, triage and scene graphs are built in [`cloud/`](cloud/README.md); the
+ConvLSTM scorer is not in this repository.
 
 ```mermaid
 flowchart TD
@@ -165,7 +167,7 @@ The app is written in **Kotlin with Jetpack Compose**. It is a single-activity a
 
 1. Requests camera permission at runtime
 2. Opens the rear camera full-screen via `CameraX PreviewView`
-3. Extracts frames on a background coroutine via `CameraX ImageAnalysis`
+3. Takes the newest frame on a background executor via `CameraX ImageAnalysis`
 4. Runs TFLite detection inference without blocking the UI thread
 5. Draws colored bounding boxes on a transparent Compose Canvas overlay
 
@@ -194,27 +196,24 @@ cameraProvider.bindToLifecycle(lifecycleOwner, BACK_CAMERA, preview, imageAnalys
 
 **[`FrameAnalyzer.kt`](android_app/app/src/main/java/com/example/adas/FrameAnalyzer.kt)**
 
-Implements `ImageAnalysis.Analyzer`. Uses CameraX's built-in `ImageProxy.toBitmap()` extension for efficient YUV→Bitmap conversion, then launches inference on `Dispatchers.Default`.
-
-```kotlin
-override fun analyze(image: ImageProxy) {
-    val bitmap = image.toBitmap()   // CameraX built-in extension
-    image.close()
-    analyzerScope.launch {
-        val results = engine.detect(bitmap)
-        withContext(Dispatchers.Main) { onResults(results) }
-    }
-}
-```
+Implements `ImageAnalysis.Analyzer`. Detection and lane sampling run one after the other on CameraX's
+analysis executor, which always hands over the newest frame and drops stale ones. Event recording runs on
+its own thread with a single waiting slot, so saving JPEGs never slows detection.
 
 ### Inference Engine
 
 **[`InferenceEngine.kt`](android_app/app/src/main/java/com/example/adas/InferenceEngine.kt)**
 
-Provides a `suspend fun detect(bitmap: Bitmap): List<Detection>` that runs on `Dispatchers.Default`.
+Runs the bundled `adas_v2_int8.tflite`: YOLOv9-t, INT8, 320 px input, about 3 MB.
 
-- **Mock mode (default):** Ships with animated deterministic bounding boxes (vehicle, person, motorcycle) so the overlay renders and can be validated immediately without a model file.
-- **Real mode:** Drop a `.tflite` file in `assets/` and uncomment the `Interpreter` block. See [Plugging in a Real Model](#-plugging-in-a-real-tflite-model).
+- **12 classes:** person, rider, car, truck, bus, motorcycle, bicycle, autorickshaw, animal, traffic_sign,
+  traffic_light, vehicle_fallback.
+- **CPU by default** (XNNPACK, 4 threads), with an optional GPU delegate. On a Galaxy A55 the engine takes
+  23 ms per photo.
+- **Thresholds:** 0.30 confidence, 0.45 IoU for NMS. `detectWithLowConfidence()` also returns boxes down to
+  0.15 for trackers.
+- **Model updates without a new build:** [`ModelLoader.kt`](android_app/app/src/main/java/com/example/adas/ModelLoader.kt)
+  can load a model from the app's `files/models/` folder after checking its SHA-256.
 
 ```kotlin
 data class Detection(
@@ -234,21 +233,28 @@ A Compose `Canvas` composable layered over the `PreviewView`. On every new `List
 - **Corner accent marks** — tactical HUD-style corner brackets
 - **Label badge** — filled rectangle with class name + confidence percentage
 
-Color mapping:
-```kotlin
-val labelColors = mapOf(
-    "vehicle"    to Color(0xFF00E5FF),  // Cyan
-    "person"     to Color(0xFFFF4081),  // Pink
-    "motorcycle" to Color(0xFFFFD740),  // Amber
-    "truck"      to Color(0xFF69F0AE),  // Green
-    "bus"        to Color(0xFFE040FB),  // Purple
-)
-```
+| Color | Classes |
+|---|---|
+| Pink | person, rider, bicycle, animal |
+| Amber | motorcycle, car, autorickshaw |
+| Cyan | truck, bus, vehicle_fallback |
+| Green | traffic_sign, traffic_light |
 
-> **Note:** The cloud backend (ConvLSTM temporal scorer, ingestion API, annotation
-> pipeline) and the original Raspberry Pi Python edge pipeline are **planned/archived**
-> and are no longer part of this repository — see the [Roadmap](#roadmap) (Phase 4).
-> The shipping product is the on-device Android app.
+> **Note:** The app works fully on the phone and needs no server. The optional server side lives in
+> [`cloud/`](cloud/README.md): ingestion, triage, scene graphs and VLM fine-tuning scaffolds. The
+> original Raspberry Pi Python pipeline and its ConvLSTM scorer are no longer part of this repository.
+
+### Driver and Collision Features
+
+| Feature | Code |
+|---|---|
+| Forward collision warning | [`fcw/`](android_app/app/src/main/java/com/example/adas/fcw) |
+| Lane departure | [`lane/`](android_app/app/src/main/java/com/example/adas/lane) |
+| Driver monitoring and drowsiness (front camera, face landmarks) | [`dms/`](android_app/app/src/main/java/com/example/adas/dms) |
+| Spoken warnings | [`SpokenWarning.kt`](android_app/app/src/main/java/com/example/adas/SpokenWarning.kt), [`WarningSpeech.kt`](android_app/app/src/main/java/com/example/adas/WarningSpeech.kt) |
+| Event clips and event log | [`rec/`](android_app/app/src/main/java/com/example/adas/rec), [`eventlog/`](android_app/app/src/main/java/com/example/adas/eventlog) |
+| GPS speed and location tags | [`geo/`](android_app/app/src/main/java/com/example/adas/geo) |
+| Link to an ADAS-Guard safety board | [`guard/`](android_app/app/src/main/java/com/example/adas/guard) |
 
 ### Car Data Features (OBD2, experimental)
 
@@ -290,33 +296,6 @@ An intermediate hardware exploration — a FreeRTOS/C++ firmware scaffold for th
 
 ---
 
-## Download & Install
-
-> Works on any Android phone running **Android 7.0 (API 24) or higher**.
-
-**Direct Download:**
-[Download app-debug.apk](./app-debug.apk) (~27 MB)
-
-### Option 1 — ADB (Recommended)
-
-```powershell
-# Enable Developer Options → USB Debugging on your phone
-# Connect via USB, then run from the project root:
-
-$env:PATH += ";C:\Users\MANISH KUMAR\AppData\Local\Android\Sdk\platform-tools"
-adb install android_app\app\build\outputs\apk\debug\app-debug.apk
-```
-
-### Option 2 — Direct Sideload
-
-1. Transfer `app-debug.apk` to your phone (USB / Google Drive / email)
-2. **Settings → Apps → Special App Access → Install Unknown Apps** → allow your file manager
-3. Tap the APK file to install
-
-> **Debug build only.** For a release build, run `./gradlew assembleRelease` and sign with your keystore.
-
----
-
 ## Build from Source
 
 ### Prerequisites
@@ -330,7 +309,7 @@ adb install android_app\app\build\outputs\apk\debug\app-debug.apk
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/BHUKKADDD/ADAS.git
+git clone https://github.com/sushant-mishra-dtu/ADAS.git
 cd ADAS/android_app
 
 # 2. Build the debug APK
@@ -347,43 +326,35 @@ On first build, Gradle will automatically download all dependencies (CameraX, TF
 
 ---
 
-## Plugging in a Real TFLite Model
+## Install
 
-The `InferenceEngine` ships with mock detections. Replacing them with a real model takes 3 steps:
+> Works on any Android phone running **Android 7.0 (API 24) or higher**. There is no prebuilt APK in this
+> repository, so build one first with the steps above.
 
-### Step 1 — Export YOLOv8n to TFLite
+**With ADB:** turn on Developer Options and USB debugging, connect the phone, then run:
 
 ```bash
-pip install ultralytics
-yolo export model=yolov8n.pt format=tflite imgsz=320
-# Output: yolov8n_float32.tflite (or int8 if calibration provided)
+adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
-For maximum performance on Android, use INT8 quantization:
-```bash
-yolo export model=yolov8n.pt format=tflite imgsz=320 int8=True
-```
+**Without ADB:** copy `app-debug.apk` to the phone, allow your file manager to install unknown apps, and tap
+the file.
 
-### Step 2 — Add to Assets
+> **Debug build only.** For a release build, run `./gradlew assembleRelease` and sign with your keystore.
 
-```
-android_app/app/src/main/assets/adas_v2_int8.tflite
-```
+---
 
-### Step 3 — Uncomment Interpreter Code
+## Changing the Model
 
-In [`InferenceEngine.kt`](android_app/app/src/main/java/com/example/adas/InferenceEngine.kt), uncomment the `Interpreter` block and replace the mock output section with real tensor I/O:
+The app already ships with a trained detector, so this is only needed for your own model.
 
-```kotlin
-// 1. Load model
-val model = FileUtil.loadMappedFile(context, "adas_v2_int8.tflite")
-val options = Interpreter.Options().apply { numThreads = 4 }
-val interpreter = Interpreter(model, options)
+1. **Train and export.** [`training/README.md`](training/README.md) covers the v2 data, training and INT8
+   export, and how to compare a new model with the one in the app.
+2. **Replace the file** `android_app/app/src/main/assets/adas_v2_int8.tflite`. Keep the name, or change it in
+   `InferenceEngine.kt`.
+3. **Match the labels.** `assets/idd_labels.txt` lists the 12 classes in the order the model outputs them.
 
-// 2. Preprocess bitmap → input tensor
-// 3. Run: interpreter.run(inputTensor, outputBuffer)
-// 4. Parse output boxes + scores → List<Detection>
-```
+`InferenceEngine` reads the input and output shapes from the model, so NCHW and NHWC exports both work.
 
 ---
 
@@ -393,11 +364,12 @@ val interpreter = Interpreter(model, options)
 
 | Component | Technology |
 |-----------|-----------|
-| Language | Kotlin |
+| Language | Kotlin 2.3 |
 | UI | Jetpack Compose |
 | Camera | CameraX 1.4.2 (Preview + ImageAnalysis) |
-| ML Inference | TensorFlow Lite 2.16 |
-| Concurrency | Kotlin Coroutines |
+| ML Inference | LiteRT (TensorFlow Lite) 1.4.2, optional GPU delegate |
+| Face landmarks | ML Kit Face Mesh 16.0.0-beta3 |
+| Concurrency | CameraX analysis executor + Kotlin Coroutines |
 | Permissions | Accompanist Permissions 0.37 |
 | Build System | Gradle 9.1 + AGP 9.0 |
 | Min SDK | API 24 (Android 7.0) |
@@ -407,10 +379,11 @@ val interpreter = Interpreter(model, options)
 
 | Component | Technology |
 |-----------|-----------|
-| Export | Ultralytics YOLOv8 Nano → TFLite (`export_model.py`) |
+| v2 training and export (the model in the app) | LibreYOLO YOLOv9-t → INT8 TFLite (`training/train_v2.py`, `training/export_libreyolo.py`) |
+| v1 export (earlier model) | Ultralytics YOLOv8 Nano → TFLite (`export_model.py`) |
 | Verification | `check_tflite_scale.py` (TFLite output sanity check) |
 
-> **License note:** Ultralytics YOLOv8 is **AGPL-3.0**. Fine for this project's
+> **License note (v1 tooling):** Ultralytics YOLOv8 is **AGPL-3.0**. Fine for this project's
 > non-commercial v1; any commercial v2 needs an Ultralytics Enterprise License or a
 > permissively-licensed detector. The Ultralytics dependency is isolated to `train.py` and
 > `export_model.py` (the data-conversion step and YOLO label format are framework-agnostic),
@@ -443,7 +416,7 @@ val interpreter = Interpreter(model, options)
   - [x] Runtime camera permission gating
   - [x] Debug APK built and ready to install
 
-- [ ] **Phase 3 — Real Model Integration (v1 · IDD)** *(model live on-device)*
+- [ ] **Phase 3 — Real Model Integration** *(model live on-device; car test left)*
   - [x] YOLOv8n `.tflite` fine-tuned on the India Driving Dataset (IDD) — 12 India-
         specific classes; integrated and **verified on a Galaxy A55** (autorickshaw
         detected @ 92%, a class stock COCO cannot output)
@@ -460,8 +433,13 @@ val interpreter = Interpreter(model, options)
         every upload, and doubles as HUD speed fallback (GPS speed-over-ground);
         **verified on-device**
   - [x] Selective Wi-Fi / LTE upload to cloud ingestion API — Wi-Fi-gated JSON
-        `AnomalyPacket` POST; **verified end-to-end** against `cloud/ingestion`
-        (metadata-only for now; clip bytes land once REC is implemented)
+        `AnomalyPacket` POST plus JPEG event clips; **verified end-to-end** against
+        `cloud/ingestion` on 14 December 2026
+  - [x] v2 detector (YOLOv9-t, MIT) trained on open road photos, in the app since
+        18 December 2026: AP50 0.468 against 0.180 for v1 on the same 1,966 photos. The
+        photo set favours v2; see [the limits](training/README.md#result-the-model-in-the-app-since-18-december-2026)
+  - [ ] Drive test with a real OBD adapter in a car
+  - [ ] Night and tunnel footage checks
 
 ---
 
@@ -518,8 +496,8 @@ val interpreter = Interpreter(model, options)
 - [ ] **Phase 5 — Consumer & Scale** *(requires v2 model)*
   - [ ] DePIN tokenomics (data contribution rewards)
   - [ ] Usage-based insurance API integration
-  - [ ] Driver drowsiness detection (face landmark model)
-  - [ ] Forward collision warning audio alerts
+  - [x] Driver drowsiness detection (face landmarks) — in the app
+  - [x] Spoken forward collision warnings — in the app
   - [ ] Fleet management portal
   - [ ] Multi-market expansion (Southeast Asia, Africa, LATAM)
 
@@ -529,35 +507,27 @@ val interpreter = Interpreter(model, options)
 
 ```
 ADAS/
-├── android_app/                        # Native Android ADAS App
-│   ├── app/
-│   │   ├── src/main/
-│   │   │   ├── java/com/example/adas/
-│   │   │   │   ├── MainActivity.kt     # Entry point + permission gate
-│   │   │   │   ├── AdasCameraScreen.kt # CameraX binding + layout
-│   │   │   │   ├── FrameAnalyzer.kt    # Background frame extractor
-│   │   │   │   ├── InferenceEngine.kt  # TFLite wrapper (mock + real)
-│   │   │   │   ├── DetectionOverlay.kt # Compose Canvas overlay
-│   │   │   │   └── Detection.kt        # Data class
-│   │   │   └── assets/                 # adas_v2_int8.tflite + labels
-│   │   └── build/outputs/apk/debug/
-│   │       └── app-debug.apk           # Prebuilt APK (~27 MB)
-│   ├── build.gradle.kts
-│   └── gradle/libs.versions.toml
-│
-├── esp32_firmware/                     # ESP32-P4 C++ firmware (archived)
-│   └── main/
-│       ├── main.cpp
-│       ├── camera_task.cpp
-│       ├── inference_task.cpp
-│       ├── h264_encoder_task.cpp
-│       ├── can_obd_task.cpp
-│       └── kalman_tracker.cpp
-│
-├── export_model.py                     # YOLOv8n → TFLite export (run on PC)
-├── check_tflite_scale.py               # TFLite output sanity check
-├── requirements.txt
-└── README.md
+├── android_app/                  # The Android app
+│   └── app/src/
+│       ├── main/java/com/example/adas/
+│       │   ├── MainActivity.kt, AdasCameraScreen.kt, AdasViewModel.kt
+│       │   ├── FrameAnalyzer.kt, InferenceEngine.kt, ModelLoader.kt
+│       │   ├── DetectionOverlay.kt, SettingsSheet.kt, HUD and event log screens
+│       │   ├── fcw/ lane/ dms/ reaction/            # warnings and driver monitoring
+│       │   ├── obd/ gap/ braking/ carhealth/ fog/   # car data features
+│       │   ├── camcheck/ guard/ geo/                # camera check, safety board, GPS
+│       │   └── rec/ eventlog/ upload/ narrate/      # event clips, log, upload
+│       ├── main/assets/          # adas_v2_int8.tflite, idd_labels.txt
+│       └── test/                 # JVM unit tests
+├── cloud/                        # Optional server side: ingestion, triage, scene_graph, vlm, tests
+├── training/                     # Dataset preparation, training, export, model comparison
+├── tools/camera_check/           # Run the camera check rules on saved clips
+├── esp32_firmware/               # ESP32-P4 C++ firmware (archived)
+├── export_model.py               # v1 YOLOv8n → TFLite export
+├── check_tflite_scale.py         # TFLite output sanity check
+├── CAR_TEST_CHECKLIST.md         # First drive with an OBD adapter
+├── DATASET_LICENSE.md            # Data and model licences, credits
+└── requirements.txt
 ```
 
 ---
@@ -574,7 +544,7 @@ ADAS/
 
 ## License
 
-**Code:** MIT — see [LICENSE](LICENSE).
+**Code:** MIT.
 
 **Detector in the app (v2):** YOLOv9-t trained with LibreYOLO (MIT) on photos from ThirdEye Labs, UVH-26 (AIM @
 IISc), COCO and Open Images. Their licences allow commercial use with credit; keep the credits listed in

@@ -5,6 +5,12 @@ the Android app in `android_app/` (Kotlin + Compose + TFLite); the phone is the 
 (no cloud dependency). New: `cloud/` holds the Phase-4 model-agnostic server scaffolds.
 Repo root (WSL): `/mnt/c/Users/MANISH KUMAR/Desktop/Engineering Projects and Learning/ADAS`.
 
+> **Update, 23 December 2026:** since 18 December the app bundles `adas_v2_int8.tflite` (YOLOv9-t, MIT, trained on
+> open road photos), not the `yolov8n.tflite` described below. See
+> [training/README.md](training/README.md#result-the-model-in-the-app-since-18-december-2026). The model notes and timings
+> below are for the v1 model. Still open: a drive with a real OBD adapter
+> ([CAR_TEST_CHECKLIST.md](CAR_TEST_CHECKLIST.md)).
+
 ## Current state (2026-12-14)
 
 **Phase 3 + Jev flywheel — verified on Galaxy A55 (`SM-A556E`), live PC server, and CI/unit suites:**
